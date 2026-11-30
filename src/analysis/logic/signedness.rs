@@ -51,7 +51,7 @@ fn mismatch(
     let left = node.child_by_field_name("left")?;
     let right = node.child_by_field_name("right")?;
     let signed = signed_operand(left, right, source, types)?;
-    is_tainted(graph, file, signed).then(|| flaw(node, signed, source))
+    super::reaches_input(graph, file, signed).then(|| flaw(node, signed, source))
 }
 
 /// The signed-integer operand of a signed-vs-unsigned comparison, or `None`.
@@ -82,14 +82,6 @@ fn is_unsigned(node: Node, source: &str, types: &Types) -> bool {
         && types
             .get(text(source, node))
             .is_some_and(|ty| ty.unsigned && !ty.pointer)
-}
-
-/// Whether a backward trace of `operand` reaches outside input.
-fn is_tainted(graph: &CodeGraph, file: &str, operand: Node) -> bool {
-    let line = operand.start_position().row as u32 + 1;
-    let column = operand.start_position().column as u32;
-    crate::analysis::trace::trace_variable(graph, file, line, column)
-        .is_some_and(|trace| trace.paths.iter().any(|path| path.endpoint.is_input()))
 }
 
 fn flaw(node: Node, signed: Node, source: &str) -> Flaw {

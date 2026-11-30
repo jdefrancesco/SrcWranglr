@@ -95,7 +95,7 @@ impl Flaw {
 /// signedness check, the one check that reasons beyond a single function.
 fn walk(graph: &CodeGraph, file: &str, node: Node, source: &str, flaws: &mut Vec<Flaw>) {
     condition::check(node, source, flaws);
-    arithmetic::check(node, source, flaws);
+    arithmetic::check(graph, file, node, source, flaws);
     if node.kind() == "function_definition" {
         if let Some(body) = node.child_by_field_name("body") {
             allocation::check(body, source, flaws);
@@ -167,4 +167,14 @@ pub(super) fn literal_u64(node: Node, source: &str) -> Option<u64> {
     } else {
         digits.parse().ok()
     }
+}
+
+/// Whether a backward trace of the variable at `node` reaches outside input.
+/// The taint gate the size-shaped checks share: `true` means an attacker can
+/// influence the value, which lifts those findings to their higher tier.
+pub(super) fn reaches_input(graph: &CodeGraph, file: &str, node: Node) -> bool {
+    let line = node.start_position().row as u32 + 1;
+    let column = node.start_position().column as u32;
+    crate::analysis::trace::trace_variable(graph, file, line, column)
+        .is_some_and(|trace| trace.paths.iter().any(|path| path.endpoint.is_input()))
 }

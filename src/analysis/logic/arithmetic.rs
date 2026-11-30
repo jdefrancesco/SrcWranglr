@@ -4,13 +4,15 @@
 //! and the code then writes the full, un-wrapped amount — a heap overflow. To
 //! stay high-signal the check fires only when *neither* factor is a literal, so
 //! the exploit-shaped `count * size` is caught while the ubiquitous `n * 4`
-//! stays quiet.
+//! stays quiet. When a backward trace shows one of the factors is
+//! attacker-influenced, the finding is lifted from Medium to High.
 
 use tree_sitter::Node;
 
 use super::{columns_of, operator, Flaw};
 use crate::analysis::parse::{line_of, named_children, text};
 use crate::analysis::Severity;
+use crate::model::CodeGraph;
 
 /// Allocators that take a raw byte size, and which argument that size is.
 const SIZED_ALLOCATORS: [(&str, usize); 4] = [
@@ -20,8 +22,15 @@ const SIZED_ALLOCATORS: [(&str, usize); 4] = [
     ("aligned_alloc", 1),
 ];
 
-/// Flag an overflow-prone multiplication in an allocation size, node-locally.
-pub(super) fn check(node: Node, source: &str, flaws: &mut Vec<Flaw>) {
+/// Flag an overflow-prone multiplication in an allocation size, node-locally,
+/// lifting it to High when `graph`/`file` taint shows a factor is attacker-fed.
+pub(super) fn check(
+    graph: &CodeGraph,
+    file: &str,
+    node: Node,
+    source: &str,
+    flaws: &mut Vec<Flaw>,
+) {
     if node.kind() != "call_expression" {
         return;
     }
@@ -39,19 +48,35 @@ pub(super) fn check(node: Node, source: &str, flaws: &mut Vec<Flaw>) {
         return;
     };
     if let Some(product) = risky_multiply(size, source) {
-        flaws.push(flaw(name, product));
+        let tainted = tainted_factor(graph, file, product);
+        flaws.push(flaw(name, product, tainted));
     }
 }
 
-fn flaw(name: &str, product: Node) -> Flaw {
+fn flaw(name: &str, product: Node, tainted: bool) -> Flaw {
+    let (severity, message) = if tainted {
+        (
+            Severity::High,
+            format!(
+                "the size passed to `{name}` multiplies an attacker-influenced value, so it can \
+                 overflow — the product wraps to a short allocation while the code writes the full \
+                 amount (a heap overflow)."
+            ),
+        )
+    } else {
+        (
+            Severity::Medium,
+            format!(
+                "the size passed to `{name}` multiplies values that can overflow — the product \
+                 wraps to a small allocation while the code goes on to write the full amount."
+            ),
+        )
+    };
     Flaw {
         rule: "allocation-size-overflow",
         cwe: 190,
-        severity: Severity::Medium,
-        message: format!(
-            "the size passed to `{name}` multiplies values that can overflow — the product wraps \
-             to a small allocation while the code goes on to write the full amount."
-        ),
+        severity,
+        message,
         fix: Some(
             "check the factors against SIZE_MAX before multiplying, or use calloc()/\
              reallocarray(), which detect the overflow"
@@ -60,6 +85,19 @@ fn flaw(name: &str, product: Node) -> Flaw {
         line: line_of(product),
         columns: columns_of(product),
     }
+}
+
+/// Whether either factor of the multiplication is a variable that a backward
+/// trace ties to outside input.
+fn tainted_factor(graph: &CodeGraph, file: &str, product: Node) -> bool {
+    [
+        product.child_by_field_name("left"),
+        product.child_by_field_name("right"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|operand| operand.kind() == "identifier")
+    .any(|operand| super::reaches_input(graph, file, operand))
 }
 
 /// The first `*` multiplication in `node` whose two operands are both

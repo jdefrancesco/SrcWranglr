@@ -636,6 +636,39 @@ fn a_tainted_comparison_between_matching_signs_is_left_alone() {
 }
 
 #[test]
+fn a_tainted_allocation_size_is_high_severity() {
+    let graph = graph_of_files(&[(
+        "a.c",
+        "void *f(unsigned count) {\n\
+         \x20   int n = atoi(getenv(\"N\"));\n\
+         \x20   return malloc(n * count);\n\
+         }\n",
+    )]);
+    let overflow = findings(&graph)
+        .into_iter()
+        .find(|f| f.rule == "allocation-size-overflow")
+        .expect("the multiplication is flagged");
+    assert_eq!(overflow.severity, crate::analysis::Severity::High);
+}
+
+#[test]
+fn an_untainted_allocation_size_stays_medium() {
+    let graph = graph_of_files(&[(
+        "a.c",
+        "void *f(void) {\n\
+         \x20   int n = 5;\n\
+         \x20   int m = 6;\n\
+         \x20   return malloc(n * m);\n\
+         }\n",
+    )]);
+    let overflow = findings(&graph)
+        .into_iter()
+        .find(|f| f.rule == "allocation-size-overflow")
+        .expect("the multiplication is flagged");
+    assert_eq!(overflow.severity, crate::analysis::Severity::Medium);
+}
+
+#[test]
 fn logic_findings_are_tagged_and_carry_a_cwe() {
     let graph = graph_of_files(&[(
         "a.c",
