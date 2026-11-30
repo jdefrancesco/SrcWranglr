@@ -122,7 +122,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         typed::<crate::agent::exec::RunCommandArgs>(
             "run_command",
-            "Run a shell command in the project's folder (sh -c): build a harness, run a fuzzer for a fixed time, reproduce a crash, run semgrep. The user approves each command before it runs; output is capped and it is killed at its time limit.",
+            "Run a shell command in the project's folder (sh -c) to build, run or fuzz: build a harness, run a fuzzer for a fixed time, reproduce a crash, run semgrep for variant analysis. Not for searching the tree — a grep/find/ctags, or re-running an already-indexed scanner, is turned back to the tool that already has the answer (xrefs, findings, strings, callers). The user approves each command before it runs; output is capped and it is killed at its time limit.",
         ),
     ]
 }

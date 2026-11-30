@@ -97,6 +97,52 @@ pub fn run_command(
     Ok(text)
 }
 
+/// When a command only re-derives analysis SrcWranglr already has — searching
+/// the tree, building tags, or re-running an integrated scanner — the message
+/// naming the tool that already holds the answer, so the agent is redirected to
+/// it instead of shelling out. `None` means the command does something
+/// SrcWranglr does not (a build, a fuzzer, a crash repro, a file it hasn't
+/// indexed) and should run as usual. Only the leading program is judged, so a
+/// `grep` in a pipe after a real build command is left alone.
+pub fn reuse_redirect(command: &str) -> Option<String> {
+    let mut tokens = command.split_whitespace();
+    let program = tokens.next()?;
+    let program = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let rest: Vec<&str> = tokens.collect();
+    let recursive = rest.iter().any(|token| {
+        *token == "--recursive"
+            || (token.starts_with('-')
+                && !token.starts_with("--")
+                && token.chars().skip(1).any(|c| c == 'r' || c == 'R'))
+    });
+    let by_name = rest
+        .iter()
+        .any(|token| matches!(*token, "-name" | "-iname" | "-path" | "-ipath" | "-regex"));
+    let redirect = |tools: &str| {
+        Some(format!(
+            "SrcWranglr already indexed this project, so `{program}` repeats work it has done. \
+             Use {tools} instead. Shell out only for what SrcWranglr does not do — building, \
+             running a fuzzer, reproducing a crash — or for a file it has not indexed."
+        ))
+    };
+    let search = "`xrefs` (every use of a name or a library call like system or memcpy), \
+                  `findings` (what is already flagged), or `strings` (string literals)";
+    match program {
+        "rg" | "ag" | "ack" | "ripgrep" => redirect(search),
+        "grep" | "egrep" | "fgrep" if recursive => redirect(search),
+        "find" | "fd" if by_name => redirect(
+            "`find_symbol` to locate a function, type or variable, or `xrefs` for its uses",
+        ),
+        "ctags" | "cscope" | "gtags" | "global" | "cflow" => {
+            redirect("`callers`, `callees` and `xrefs`, which already hold the resolved call graph")
+        }
+        "flawfinder" => {
+            redirect("`findings`, which already includes SrcWranglr's flawfinder results")
+        }
+        _ => None,
+    }
+}
+
 /// Reads a child stream fully, keeping at most `cap` bytes, on its own
 /// thread (so a full pipe never blocks the command).
 fn capped_reader<R: Read + Send + 'static>(
@@ -190,6 +236,35 @@ mod tests {
         .expect("ran");
         assert!(out.contains("stopped by the user"), "{out}");
         assert!(start.elapsed() < Duration::from_secs(5), "killed promptly");
+    }
+
+    #[test]
+    fn redundant_searches_are_redirected_to_the_right_tool() {
+        assert!(reuse_redirect("grep -rn memcpy src/")
+            .unwrap()
+            .contains("xrefs"));
+        assert!(reuse_redirect("rg memcpy").is_some());
+        assert!(reuse_redirect("/usr/bin/ag system").is_some());
+        assert!(reuse_redirect("find . -name '*.c'")
+            .unwrap()
+            .contains("find_symbol"));
+        assert!(reuse_redirect("ctags -R .").unwrap().contains("callers"));
+        assert!(reuse_redirect("flawfinder src/")
+            .unwrap()
+            .contains("findings"));
+    }
+
+    #[test]
+    fn real_work_and_incidental_greps_are_left_to_run() {
+        // A plain grep of a generated file is not a code search.
+        assert!(reuse_redirect("grep SUMMARY crash.log").is_none());
+        // Builds, fuzzers, and variant-analysis scanners are SrcWranglr's blind
+        // spots — it never runs them.
+        assert!(reuse_redirect("clang -fsanitize=fuzzer harness.c -o h").is_none());
+        assert!(reuse_redirect("./h -runs=100000 corpus/").is_none());
+        assert!(reuse_redirect("semgrep --config rule.yaml .").is_none());
+        // The leading command is a build; the piped grep is incidental.
+        assert!(reuse_redirect("make 2>&1 | grep -i error").is_none());
     }
 
     #[test]

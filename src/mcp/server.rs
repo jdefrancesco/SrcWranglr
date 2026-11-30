@@ -23,7 +23,9 @@ use super::format::UNTRUSTED;
 
 const INSTRUCTIONS: &str = "\
 SrcWranglr has indexed this C/C++ project: its symbols, call graph, cross references, \
-risky calls (findings) and string literals. Ask it instead of grepping or reading whole files.
+risky calls (findings) and string literals. These tools return finished results — prefer them \
+over your own shell, grep, find or file reads, which only re-derive what SrcWranglr already has. \
+Reach for your own tools only to build, run or fuzz, or for a file SrcWranglr has not indexed.
 - Start with overview.
 - find_symbol finds a name from part of it; function_source shows just that function.
 - callers and callees follow the call graph; xrefs lists every use of a name, including calls to \

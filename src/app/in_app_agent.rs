@@ -43,6 +43,12 @@ pub fn run_tool(
     if tool == "run_command" {
         let root = root.ok_or("There is no project folder to run a command in.")?;
         let args: RunCommandArgs = parsed(call.arguments.clone())?;
+        // A command that only re-derives SrcWranglr's own analysis is turned
+        // back to the tool that already has the answer — before the user is
+        // even asked to approve a wasted run.
+        if let Some(redirect) = exec::reuse_redirect(&args.command) {
+            return Ok(redirect);
+        }
         if !approve(&args.command) {
             return Ok("The user declined to run that command.".into());
         }
@@ -359,6 +365,23 @@ mod tests {
         )
         .expect("ran");
         assert!(out.contains("hi") && out.contains("exit 0"), "{out}");
+    }
+
+    #[test]
+    fn a_redundant_search_is_redirected_before_approval() {
+        let dir = tempfile::tempdir().expect("dir");
+        let ws = workspace();
+        let out = run_tool(
+            &ws,
+            Some(dir.path()),
+            &call("run_command", json!({"command": "grep -rn memcpy src/"})),
+            0,
+            &AtomicBool::new(false),
+            |_| panic!("not a write"),
+            |_| panic!("a redundant search must not even be put up for approval"),
+        )
+        .expect("redirected");
+        assert!(out.contains("xrefs"), "redirected to the tool: {out}");
     }
 
     use std::collections::VecDeque;
