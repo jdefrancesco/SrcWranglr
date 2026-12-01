@@ -47,6 +47,8 @@ pub enum Command {
     /// Run an external analyzer on a chosen subfolder instead of the whole tree.
     RunOnFolder(Tool),
     ImportSarif,
+    /// Run the in-app agent over every finding that has no verdict yet.
+    ReviewFindings,
     Settings,
     SaveSession,
     SaveSessionAs,
@@ -74,7 +76,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Command; 56] = [
+    pub const ALL: [Command; 57] = [
         Command::OpenProject,
         Command::OpenDemo,
         Command::Reindex,
@@ -101,6 +103,7 @@ impl Command {
         Command::RunOnFolder(Tool::Cppcheck),
         Command::RunOnFolder(Tool::Flawfinder),
         Command::ImportSarif,
+        Command::ReviewFindings,
         Command::Settings,
         Command::SaveSession,
         Command::SaveSessionAs,
@@ -157,6 +160,7 @@ impl Command {
             Command::RunOnFolder(Tool::Cppcheck) => "Run cppcheck on a folder…",
             Command::RunOnFolder(Tool::Flawfinder) => "Run flawfinder on a folder…",
             Command::ImportSarif => "Import SARIF Results (CodeQL, …)…",
+            Command::ReviewFindings => "Review New Findings with the Agent",
             Command::Settings => "Settings…",
             Command::SaveSession => "Save Session",
             Command::SaveSessionAs => "Save Session As…",

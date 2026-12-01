@@ -16,6 +16,21 @@ use crate::mcp::dispatch::Place;
 use crate::mcp::tools::notes::NoteChange;
 use crate::mcp::tools::verdicts::VerdictChange;
 
+/// The task for reviewing every finding that has no verdict yet — e.g. new
+/// matches from semgrep rules the user added, or an imported SARIF report.
+fn unreviewed_review_prompt(count: usize) -> String {
+    format!(
+        "SrcWranglr's Findings list has {count} finding(s) with no verdict yet — review them. New \
+         ones may have just been added by semgrep rules that were run or a report that was \
+         imported, so don't assume you have seen them. Call findings to list them: a row without a \
+         [verdict: …] tag is unreviewed. For each unreviewed finding, work the most severe first — \
+         use function_source for the code, trace back from the risky line to its source, callers \
+         and input_paths for reachability and attacker control — then set_verdict on it (confirmed, \
+         false_positive, reviewed or clear) with the evidence in an add_note. Don't re-open \
+         findings that already carry a verdict, and journal_entry a short summary at the end."
+    )
+}
+
 /// The task for a function-scoped review: judge each memory operation's safety.
 fn function_review_prompt(function: &str, file: &str, line: u32) -> String {
     format!(
@@ -39,12 +54,30 @@ impl SrcWranglrApp {
         // folder needs it.
         self.agent = AgentBridge::default();
         self.agent = AgentBridge::start(&self.project, ctx);
+        // A freshly served project hasn't been called yet, so the loop can
+        // idle until an agent reaches it.
+        self.agent_active = false;
         self.agent_panel.reset();
+    }
+
+    /// Whether a project is being served to external agents over the socket
+    /// right now (so the UI loop keeps ticking to apply their writes in time).
+    pub(super) fn is_serving_agents(&self) -> bool {
+        matches!(
+            self.agent.serving(),
+            super::agent_bridge::Serving::On { .. }
+        )
     }
 
     /// Agents' calls and writes since the last frame.
     pub(super) fn poll_agent(&mut self, ctx: &egui::Context) {
         let (events, writes) = self.agent.drain();
+        // Once an agent has reached us, keep the UI loop ticking (see the
+        // service tick in `ui`) so its writes are applied even in the
+        // background and from any pane.
+        if !events.is_empty() || !writes.is_empty() {
+            self.agent_active = true;
+        }
         for request in writes {
             if request.is_stale() {
                 continue;
@@ -253,6 +286,26 @@ impl SrcWranglrApp {
         self.begin_in_app_agent(function_review_prompt(function, file, line), ctx);
     }
 
+    /// How many findings have no verdict yet (the ones a re-review would look
+    /// at).
+    pub(super) fn unreviewed_findings(&self) -> usize {
+        (0..self.findings.all().len())
+            .filter(|&i| self.findings.verdict(i).is_none())
+            .count()
+    }
+
+    /// Starts an in-app run over every finding that has no verdict yet, so new
+    /// results (semgrep rules, an imported report) get confirmed or rejected;
+    /// says so when there is nothing left to review.
+    pub(super) fn start_in_app_agent_for_unreviewed(&mut self, ctx: &egui::Context) {
+        if self.is_project_open && self.unreviewed_findings() == 0 {
+            self.status =
+                Status::Info("Every finding already has a verdict — nothing new to review.".into());
+            return;
+        }
+        self.begin_in_app_agent(unreviewed_review_prompt(self.unreviewed_findings()), ctx);
+    }
+
     /// Shared setup for an in-app run with `user_prompt` as its task.
     fn begin_in_app_agent(&mut self, user_prompt: String, ctx: &egui::Context) {
         if !self.is_project_open || self.project.root.is_none() {
@@ -301,6 +354,7 @@ impl SrcWranglrApp {
         let root = self.project.root.clone();
         match action {
             AavrAction::RunInApp => self.start_in_app_agent(ctx),
+            AavrAction::ReviewFindings => self.start_in_app_agent_for_unreviewed(ctx),
             AavrAction::GoTo { file, line } => self.go_to_place(None, &file, line),
             AavrAction::FindSymbol(name) => match self.project.find(&name) {
                 Some(id) => self.graph_view.select(id),
@@ -438,6 +492,16 @@ mod tests {
         assert!(prompt.contains("input_paths"), "{prompt}");
     }
 
+    #[test]
+    fn an_unreviewed_review_prompt_names_the_count_and_how_to_verdict() {
+        let prompt = unreviewed_review_prompt(7);
+        assert!(prompt.contains("7 finding"), "{prompt}");
+        // It tells the agent how to tell reviewed from unreviewed, and to verdict.
+        assert!(prompt.contains("[verdict:"), "{prompt}");
+        assert!(prompt.contains("set_verdict"), "{prompt}");
+        assert!(prompt.contains("semgrep"), "{prompt}");
+    }
+
     use crate::app::launch::LaunchOptions;
     use crate::app::project::Project;
     use crate::index::graph_of_files;
@@ -541,6 +605,36 @@ mod tests {
             saved.get(&target).map(|n| n.text.as_str()),
             Some("mine\n\n[agent] returns 0")
         );
+    }
+
+    #[test]
+    fn unreviewed_findings_counts_the_ones_without_a_verdict() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app = app_with_a_finding(dir.path());
+        // The one strcpy finding has no verdict yet.
+        assert_eq!(app.unreviewed_findings(), 1);
+    }
+
+    #[test]
+    fn reviewing_with_nothing_unreviewed_starts_no_run() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ctx = egui::Context::default();
+        let mut app = SrcWranglrApp::new(&ctx, None, LaunchOptions::default());
+        // A project is open, but its one function has no risky calls, so there
+        // are no findings to review.
+        let graph = graph_of_files(&[("ok.c", "int f(void) { return 0; }\n")]);
+        app.project = Project::new("p", Some(dir.path().to_path_buf()), graph);
+        app.findings =
+            crate::app::findings::Findings::for_graph(&app.project.graph, &Default::default());
+        app.is_project_open = true;
+        assert_eq!(app.unreviewed_findings(), 0);
+
+        app.start_in_app_agent_for_unreviewed(&ctx);
+        assert!(app.in_app_run.is_none(), "no run should start");
+        match &app.status {
+            Status::Info(said) => assert!(said.contains("nothing new to review"), "{said}"),
+            Status::Error(why) => panic!("unexpected error: {why}"),
+        }
     }
 
     #[test]

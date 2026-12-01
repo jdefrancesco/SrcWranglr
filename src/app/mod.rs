@@ -155,6 +155,12 @@ const MAX_ENTRY_MENU_ITEMS: usize = 25;
 const APP_NAME: &str = "SrcWranglr";
 const ERROR_COLOR: Color32 = Color32::from_rgb(0xE0, 0x6C, 0x6C);
 const WARNING_COLOR: Color32 = Color32::from_rgb(0xD9, 0xA6, 0x4A);
+/// How often the UI loop wakes to service an agent's queued writes while one
+/// is connected or the in-app run is going, so notes, journal entries and
+/// verdicts are applied within a fraction of a second rather than piling up
+/// against their deadline when another pane is focused or the window is in
+/// the background.
+const AGENT_SERVICE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(200);
 
 enum Status {
     Info(String),
@@ -276,6 +282,10 @@ pub struct SrcWranglrApp {
     agent_findings_key: Option<String>,
     /// The open project served to agents, and what they asked.
     agent: agent_bridge::AgentBridge,
+    /// Set once an agent has made a call this session, so the UI loop keeps
+    /// ticking to apply its writes in time — and stays idle for a plain
+    /// code-reading session that never uses one.
+    agent_active: bool,
     agent_panel: agent_panel::AgentPanel,
     /// The open project's journal, and why its file couldn't be read (it
     /// is read-only then).
@@ -342,6 +352,7 @@ impl SrcWranglrApp {
             in_app_run: None,
             agent_findings_key: None,
             agent: agent_bridge::AgentBridge::default(),
+            agent_active: false,
             agent_panel: agent_panel::AgentPanel::default(),
             journal: Default::default(),
             journal_error: None,
@@ -474,6 +485,16 @@ impl eframe::App for SrcWranglrApp {
         self.poll_docs(&ctx);
         self.poll_agent(&ctx);
         self.poll_in_app(&ctx);
+        // An agent's writes (notes, journal, verdicts) are applied here on the
+        // UI thread, so once one is in use the loop must keep ticking to drain
+        // them — not only while the Agent pane happens to be on screen. A
+        // backgrounded window's cross-thread repaint isn't delivered reliably
+        // on macOS, so a steady native timer services the queue in time. It
+        // stays idle until an agent actually calls (agent_active), so a plain
+        // code-reading session pays nothing.
+        if (self.agent_active && self.is_serving_agents()) || self.in_app_run.is_some() {
+            ctx.request_repaint_after(AGENT_SERVICE_INTERVAL);
+        }
         self.sync_agent_findings();
         self.mirror_status_to_log();
         // Global shortcuts pause while the palette or a dialog is open.
@@ -695,6 +716,7 @@ impl SrcWranglrApp {
             Command::RunFlawfinder => self.run_tool(analysis::tools::Tool::Flawfinder, ctx),
             Command::RunAllAnalyzers => self.run_all_analyzers(ctx),
             Command::ImportSarif => self.import_sarif_dialog(ctx),
+            Command::ReviewFindings => self.start_in_app_agent_for_unreviewed(ctx),
             Command::Settings => self.open_settings(),
             Command::SaveSession => self.save_session(ctx),
             Command::SaveSessionAs => self.save_session_dialog(ctx),

@@ -29,10 +29,15 @@ pub struct Launcher {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AavrAction {
-    GoTo { file: String, line: u32 },
+    GoTo {
+        file: String,
+        line: u32,
+    },
     FindSymbol(String),
     Start,
     RunInApp,
+    /// Run the in-app agent over every finding with no verdict yet.
+    ReviewFindings,
     Connect,
     OpenReport(String),
 }
@@ -167,6 +172,12 @@ fn launch_buttons(ui: &mut egui::Ui, has_folder: bool, launcher: &Launcher) -> O
             .on_hover_text("Runs the agent loop inside SrcWranglr using the model set in Settings — no opencode. It builds and runs with your approval; watch the Agent pane.");
         if run_in_app.clicked() {
             action = Some(AavrAction::RunInApp);
+        }
+        let review = ui
+            .add_enabled(has_folder, egui::Button::new("Review new findings"))
+            .on_hover_text("Runs the in-app agent over every finding that has no verdict yet — e.g. results from semgrep rules you just added, or an imported report — to confirm or reject each with evidence. Uses the model set in Settings; watch the Agent pane.");
+        if review.clicked() {
+            action = Some(AavrAction::ReviewFindings);
         }
         if launcher.opencode.is_some() && !launcher.is_connected {
             let connect = ui
