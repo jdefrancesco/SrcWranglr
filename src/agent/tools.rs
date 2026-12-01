@@ -98,7 +98,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         typed::<HarnessArgs>(
             "fuzz_harness",
-            "A fuzz harness for one function (libFuzzer or AFL++), with a dictionary and a Makefile, as files to save (default under .aavr/harnesses/). You build and run it; SrcWranglr does not.",
+            "A fuzz harness for one function (fuzzer=libfuzzer, the default, or fuzzer=afl for AFL++ persistent mode), with a dictionary and a Makefile, as files to save (default under .aavr/harnesses/). It also reports which fuzzers are installed here (libFuzzer via clang, AFL++ via afl-clang-fast) — build this harness with one of those; don't hand-write your own. You build and run it; SrcWranglr does not.",
         ),
         typed::<TraceArgs>(
             "trace",

@@ -7,6 +7,7 @@
 
 pub mod dictionary;
 pub mod harness;
+pub mod installed;
 pub mod makefile;
 pub mod params;
 mod worth;

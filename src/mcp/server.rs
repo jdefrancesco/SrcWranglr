@@ -36,8 +36,10 @@ library functions such as system or memcpy.
 For vulnerability research (AAVR's phases):
 - attack surface: input_paths shows where outside input comes in and the findings it reaches.
 - triage: trace follows a value back to its source, forward to risky calls, or to one call.
-- fuzzing: fuzz_targets ranks functions worth a harness; fuzz_harness drafts one (libFuzzer or \
-AFL++) with its dictionary and Makefile, to save under .aavr/harnesses/.
+- fuzzing: fuzz_targets ranks functions worth a harness; fuzz_harness drafts one (fuzzer=libfuzzer \
+or fuzzer=afl for AFL++) with its dictionary and Makefile, to save under .aavr/harnesses/. Both name \
+which fuzzers are installed here — build the drafted harness with one of those, don't hand-write a \
+harness.
 - variants: draft_rule writes a semgrep rule from code, to search for more like it.
 - recording: journal_entry logs each phase's summary in the user's Journal; import_sarif brings \
 your own scanners' SARIF results into the user's Findings; set_verdict marks a finding confirmed, \
@@ -215,7 +217,7 @@ impl Server {
     }
 
     #[tool(
-        description = "A fuzz harness for one function (libFuzzer or AFL++ persistent mode), with a dictionary of its constants and a Makefile with sanitizers, as files to save (default under .aavr/harnesses/). Fill in its TODOs, then build it yourself.",
+        description = "A fuzz harness for one function (fuzzer=libfuzzer, the default, or fuzzer=afl for AFL++ persistent mode), with a dictionary of its constants and a Makefile with sanitizers, as files to save (default under .aavr/harnesses/). It reports which fuzzers are installed here; build the drafted harness with one of those rather than hand-writing your own. Fill in its TODOs, then build it yourself.",
         annotations(read_only_hint = true)
     )]
     async fn fuzz_harness(

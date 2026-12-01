@@ -6,6 +6,7 @@
 use std::path::{Component, Path};
 
 use crate::analysis::fuzz::harness::{self, Engine};
+use crate::analysis::fuzz::installed::Installed;
 use crate::analysis::fuzz::{dictionary, makefile};
 use crate::analysis::reach::describe;
 use crate::mcp::args::{FuzzTargetsArgs, Fuzzer, HarnessArgs, InputPathsArgs};
@@ -63,6 +64,10 @@ pub fn fuzz_targets(ws: &Workspace, args: &FuzzTargetsArgs) -> Result<String, St
         targets.len(),
         "narrow with path, or raise limit",
     ));
+    lines.push(format!(
+        "\nGenerate a harness for one with fuzz_harness, then build and run it. {}",
+        Installed::detect().summary()
+    ));
     lines.push(format!("\n{UNTRUSTED}"));
     Ok(lines.join("\n"))
 }
@@ -78,6 +83,7 @@ pub fn fuzz_harness(ws: &Workspace, args: &HarnessArgs) -> Result<String, String
     };
     let fail = || "SrcWranglr couldn't draft a harness for it.".to_string();
     let harness = harness::draft(graph, function, engine).ok_or_else(fail)?;
+    let installed = crate::analysis::fuzz::installed::Installed::detect();
     let dictionary = dictionary::draft(graph, function);
     let makefile = makefile::draft(graph, function, dictionary.is_some()).ok_or_else(fail)?;
     let name = name_of(ws, function.symbol);
@@ -103,6 +109,7 @@ pub fn fuzz_harness(ws: &Workspace, args: &HarnessArgs) -> Result<String, String
             count(todos, "TODO"),
             makefile.file_name
         ),
+        engine_availability(engine, installed),
         String::new(),
         format!("=== {}", harness.file_name),
         shown_file(&harness.code),
@@ -120,6 +127,42 @@ pub fn fuzz_harness(ws: &Workspace, args: &HarnessArgs) -> Result<String, String
     // The dictionary and declaration come from the tree: data, not orders.
     text.push(format!("\n{UNTRUSTED}"));
     Ok(text.join("\n"))
+}
+
+/// A line telling the agent whether the chosen `engine` can be built on this
+/// machine, and which installed engine to switch to if it can't — so it uses
+/// the generated harness with a fuzzer it has instead of hand-rolling one.
+fn engine_availability(engine: Engine, installed: Installed) -> String {
+    if installed.has(engine) {
+        return format!(
+            "{} is installed here, so build this harness rather than writing your own. {}",
+            engine.label(),
+            installed.summary()
+        );
+    }
+    match installed.engines().first() {
+        Some(other) => format!(
+            "{} was not found on this machine, but {} is — re-draft with fuzzer={} and build that, \
+             rather than hand-writing one. {}",
+            engine.label(),
+            other.label(),
+            fuzzer_arg(*other),
+            installed.summary()
+        ),
+        None => format!(
+            "No fuzzing compiler was found on this machine (clang for libFuzzer, afl-clang-fast for \
+             AFL++); install one before building rather than hand-writing a harness. {}",
+            installed.summary()
+        ),
+    }
+}
+
+/// The `fuzzer` argument value that selects `engine`.
+fn fuzzer_arg(engine: Engine) -> &'static str {
+    match engine {
+        Engine::LibFuzzer => "libfuzzer",
+        Engine::Afl => "afl",
+    }
 }
 
 /// `folder`, if it's a project-relative folder that stays inside.

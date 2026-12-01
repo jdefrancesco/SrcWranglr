@@ -44,13 +44,23 @@ pub fn run_command(
     if command.is_empty() {
         return Err("No command to run.".into());
     }
-    let mut child = Command::new("sh")
+    let mut builder = Command::new("sh");
+    builder
         .arg("-c")
         .arg(command)
         .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Build and fuzz tools often live in Homebrew or other folders a
+    // Dock-launched app leaves off PATH; give the command the same places
+    // SrcWranglr finds its own tools, so a harness the agent builds can reach
+    // clang or afl-clang-fast rather than failing to find a compiler.
+    let search_path = crate::programs::SearchPath::from_process(&[]).joined();
+    if !search_path.is_empty() {
+        builder.env("PATH", &search_path);
+    }
+    let mut child = builder
         .spawn()
         .map_err(|e| format!("couldn't start the command: {e}"))?;
     let cap = max_output / 2;
@@ -265,6 +275,22 @@ mod tests {
         assert!(reuse_redirect("semgrep --config rule.yaml .").is_none());
         // The leading command is a build; the piped grep is incidental.
         assert!(reuse_redirect("make 2>&1 | grep -i error").is_none());
+    }
+
+    #[test]
+    fn commands_run_with_the_augmented_search_path() {
+        let dir = tempfile::tempdir().expect("dir");
+        let out = run_command(
+            dir.path(),
+            "echo \"$PATH\"",
+            DEFAULT_TIMEOUT,
+            MAX_OUTPUT,
+            &never(),
+        )
+        .expect("ran");
+        // The usual install places are always added, so a Dock-launched app's
+        // short PATH still reaches Homebrew-installed build and fuzz tools.
+        assert!(out.contains("/opt/homebrew/bin"), "{out}");
     }
 
     #[test]

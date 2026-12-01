@@ -51,6 +51,20 @@ fn a_harness_comes_with_its_dictionary_and_makefile_for_the_aavr_folder() {
 }
 
 #[test]
+fn a_harness_names_the_installed_fuzzers_and_says_to_build_not_hand_write() {
+    let drafted = harness_of("parse_header", None).expect("harness");
+    assert!(drafted.contains("Fuzzers on this machine"), "{drafted}");
+    assert!(drafted.contains("don't hand-write a harness"), "{drafted}");
+}
+
+#[test]
+fn fuzz_targets_name_the_installed_fuzzers() {
+    let listed = fuzz_targets(&workspace(), &FuzzTargetsArgs::default()).expect("targets");
+    assert!(listed.contains("Fuzzers on this machine"), "{listed}");
+    assert!(listed.contains("fuzz_harness"), "{listed}");
+}
+
+#[test]
 fn a_makefile_keeps_its_tabs() {
     let drafted = harness_of("parse_header", None).expect("harness");
     assert!(drafted.contains("\n\t"), "recipes need tabs");
