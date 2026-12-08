@@ -13,6 +13,11 @@ use crate::notes::store::{NOTES_DIR, NOTES_FILE};
 use crate::notes::{Note, NoteTarget, Notes};
 
 const DEFAULT_WIDTH: f32 = 280.0;
+/// The narrowest the pane can be dragged, and the floor it recovers to.
+/// `owned_right_pane` owns the pane's width, so a long Journal entry wraps to
+/// the pane instead of ballooning it across the window; this is just the lower
+/// bound on that owned width. Kept just under `DEFAULT_WIDTH`.
+const MIN_WIDTH: f32 = 260.0;
 const ERROR_COLOR: egui::Color32 = egui::Color32::from_rgb(0xE0, 0x6C, 0x6C);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -62,13 +67,29 @@ enum NotesTab {
     Journal,
 }
 
-#[derive(Default)]
 pub struct NotesPanel {
     is_open: bool,
     tab: NotesTab,
     filter: NotesFilter,
     query: String,
     journal: JournalView,
+    /// The pane's width, owned by SrcWranglr rather than egui so a long
+    /// Journal entry wraps to the pane instead of ballooning it (see
+    /// `pane_bar::owned_right_pane`).
+    width: f32,
+}
+
+impl Default for NotesPanel {
+    fn default() -> Self {
+        Self {
+            is_open: false,
+            tab: NotesTab::default(),
+            filter: NotesFilter::default(),
+            query: String::new(),
+            journal: JournalView::default(),
+            width: DEFAULT_WIDTH,
+        }
+    }
 }
 
 impl NotesPanel {
@@ -106,8 +127,16 @@ impl NotesPanel {
         layout: Layout,
     ) -> Option<NotesPanelAction> {
         let mut is_open = self.is_open;
-        let shown = pane_bar::right_pane(layout.pane_id("notes_panel"), DEFAULT_WIDTH)
-            .show_collapsible(ui, &mut is_open, |ui| self.contents(ui, notebook, journal));
+        let mut width = self.width;
+        let shown = pane_bar::owned_right_pane(
+            ui,
+            layout.pane_id("notes_panel"),
+            &mut width,
+            MIN_WIDTH,
+            &mut is_open,
+            |ui| self.contents(ui, notebook, journal),
+        );
+        self.width = width;
         // Shut by dragging, or by its hide arrow.
         self.is_open = is_open && self.is_open;
         shown.and_then(|shown| shown.inner)
@@ -119,11 +148,6 @@ impl NotesPanel {
         notebook: &Notebook,
         journal: &JournalContext,
     ) -> Option<NotesPanelAction> {
-        // Claim the pane's full width so a drag-resize sticks: egui stores
-        // the panel at its content's width on release, and a short tab or a
-        // wide font can otherwise leave the content narrower than the drag,
-        // snapping the pane back.
-        ui.set_min_width(ui.available_width());
         let title = match self.tab {
             NotesTab::Notes => format!("Notes & Bookmarks ({})", notebook.notes().len()),
             NotesTab::Journal => format!("Journal ({})", journal.journal.entries().len()),
@@ -137,21 +161,13 @@ impl NotesPanel {
                 .on_hover_text("A log of your audit: what you did, theories, what to try next");
         });
         ui.separator();
-        let action = match self.tab {
+        match self.tab {
             NotesTab::Notes => self.notes(ui, notebook),
             NotesTab::Journal => self
                 .journal
                 .show(ui, journal)
                 .map(NotesPanelAction::Journal),
-        };
-        // Claim the pane's full width unconditionally. egui stores a
-        // resizable panel at its content's width when the drag is released
-        // (and on any later re-layout frame), so a tab whose content wraps
-        // to just under the width — the Journal's markdown entries, which
-        // the agent also rewrites live — would otherwise let the pane snap
-        // back. A full-width strip pins the stored width to the pane.
-        ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
-        action
+        }
     }
 
     fn notes(&mut self, ui: &mut egui::Ui, notebook: &Notebook) -> Option<NotesPanelAction> {
@@ -478,12 +494,132 @@ mod resize_tests {
         );
     }
 
+    /// The user's live bug: a width the Notes pane had ballooned to in a past
+    /// session was persisted by egui, so on the next launch the pane reopened
+    /// stretched across the window and never came back — the floored pin could
+    /// not recover a width egui itself kept reloading. Owning the width,
+    /// SrcWranglr forgets egui's stored size, so the pane returns to its own.
+    #[test]
+    fn a_stale_ballooned_width_does_not_stick() {
+        struct B {
+            panel: NotesPanel,
+            notebook: Notebook,
+            journal: Journal,
+            central_avail: f32,
+            seeded: bool,
+        }
+        let project = Project::demo().expect("demo");
+        let mut panel = NotesPanel::default();
+        panel.set_open(true);
+        panel.open_journal();
+        let mut harness = crate::app::fonts::test_harness()
+            .with_size(vec2(900.0, 600.0))
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, b: &mut B| {
+                    if !b.seeded {
+                        // The id egui keys the pane's stored width under: seed
+                        // it with a window-wide balloon, as a past session's
+                        // persisted state would.
+                        let id = ui
+                            .scope_id()
+                            .with_salt(egui::IdSalt::new(Layout::default().pane_id("notes_panel")));
+                        let ballooned =
+                            egui::Rect::from_min_size(pos2(80.0, 0.0), vec2(820.0, 600.0));
+                        ui.data_mut(|d| {
+                            d.insert_persisted(
+                                id,
+                                egui::PanelState {
+                                    outer_rect: ballooned,
+                                },
+                            )
+                        });
+                        b.seeded = true;
+                    }
+                    let context = JournalContext {
+                        journal: &b.journal,
+                        here: None,
+                        storage: Ok("in memory"),
+                        now: 0,
+                    };
+                    b.panel.show(ui, &b.notebook, &context, Layout::default());
+                    b.central_avail = ui.available_width();
+                },
+                B {
+                    panel,
+                    notebook: Notebook::open(&project),
+                    journal: Journal::default(),
+                    central_avail: 0.0,
+                    seeded: false,
+                },
+            );
+        (0..8).for_each(|_| harness.step());
+        let pane = 900.0 - harness.state().central_avail;
+        assert!(
+            pane < 500.0,
+            "the Notes pane kept a stale ballooned width: {pane}px of a 900px window"
+        );
+    }
+
     #[test]
     fn the_journal_tab_resizes_and_sticks() {
         let (before, after) = widen_journal(true);
         assert!(
             after < before - 40.0,
             "the Journal tab should stay wider after release: central space {before} -> {after}"
+        );
+    }
+
+    /// The reported "Notes Journal snaps shut and won't reopen": once the
+    /// pane is squeezed narrow (a transient — a small window, a crowded
+    /// layout, a stale persisted size from an older build), the full-width
+    /// pin re-pinned the content to that narrow width every frame, so the
+    /// pane could never grow back when the room returned. It must recover.
+    #[test]
+    fn the_journal_tab_recovers_after_being_squeezed() {
+        let project = Project::demo().expect("demo");
+        let mut panel = NotesPanel::default();
+        panel.set_open(true);
+        panel.open_journal();
+        let journal = (0..6).fold(Journal::default(), |j, i| {
+            j.with_added(crate::notes::journal::Entry::new("ok", None, i as u64))
+                .expect("added")
+        });
+        let mut harness = crate::app::fonts::test_harness()
+            .with_size(vec2(900.0, 600.0))
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, s: &mut S| {
+                    let context = JournalContext {
+                        journal: &s.journal,
+                        here: None,
+                        storage: Ok("in memory"),
+                        now: 0,
+                    };
+                    s.panel.show(ui, &s.notebook, &context, Layout::default());
+                    s.central_avail = ui.available_width();
+                },
+                S {
+                    panel,
+                    notebook: Notebook::open(&project),
+                    journal,
+                    central_avail: 0.0,
+                },
+            );
+        let settle = |h: &mut egui_kittest::Harness<S>| (0..40).for_each(|_| h.step());
+        settle(&mut harness);
+        // Squeeze the window down so the pane is pinned narrow, then give the
+        // room back. The short entries here can't widen the pane themselves,
+        // so before the floor the pane stayed at its content/tabs width and
+        // never returned to the default.
+        harness.set_size(vec2(120.0, 600.0));
+        settle(&mut harness);
+        harness.set_size(vec2(900.0, 600.0));
+        settle(&mut harness);
+        let pane = 900.0 - harness.state().central_avail;
+        assert!(
+            pane >= MIN_WIDTH,
+            "the Journal pane stayed shut after the squeeze: only {pane}px wide (min {MIN_WIDTH})"
         );
     }
 }

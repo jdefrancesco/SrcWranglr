@@ -22,6 +22,10 @@ use std::sync::mpsc::SyncSender;
 /// Calls kept; older ones give way.
 const MAX_EVENTS: usize = 500;
 const DEFAULT_WIDTH: f32 = 380.0;
+/// The narrowest the pane can be dragged, and the width it recovers to if a
+/// stale or ballooned size is ever loaded (SrcWranglr owns the width — see
+/// `pane_bar::owned_right_pane`).
+const MIN_WIDTH: f32 = 280.0;
 /// Risky verdicts awaiting approval kept at most. High enough that a busy
 /// session won't hit it; the agent is told if it does.
 const MAX_PENDING: usize = 1000;
@@ -79,7 +83,6 @@ impl ToolUsage {
     }
 }
 
-#[derive(Default)]
 pub struct AgentPanel {
     is_open: bool,
     /// Newest first.
@@ -102,6 +105,29 @@ pub struct AgentPanel {
     pub assessment: AavrView,
     /// opencode and whether it lists SrcWranglr, once looked for.
     launcher: Option<Launcher>,
+    /// The pane's width, owned here rather than by egui so a long agent-log
+    /// line can't balloon it and a stale size can't leave it stuck.
+    width: f32,
+}
+
+impl Default for AgentPanel {
+    fn default() -> Self {
+        Self {
+            is_open: false,
+            events: VecDeque::new(),
+            calls: 0,
+            is_following: false,
+            tab: Tab::default(),
+            pending: Vec::new(),
+            in_app_log: Vec::new(),
+            in_app_tool_calls: BTreeMap::new(),
+            commands: Vec::new(),
+            in_app_running: false,
+            assessment: AavrView::default(),
+            launcher: None,
+            width: DEFAULT_WIDTH,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -306,10 +332,16 @@ impl AgentPanel {
             self.launcher = None;
         }
         let mut is_open = self.is_open;
-        let shown = pane_bar::right_pane(layout.pane_id("agent_panel"), DEFAULT_WIDTH)
-            .show_collapsible(ui, &mut is_open, |ui| {
-                self.contents(ui, serving, (command, root))
-            });
+        let mut width = self.width;
+        let shown = pane_bar::owned_right_pane(
+            ui,
+            layout.pane_id("agent_panel"),
+            &mut width,
+            MIN_WIDTH,
+            &mut is_open,
+            |ui| self.contents(ui, serving, (command, root)),
+        );
+        self.width = width;
         self.is_open = is_open && self.is_open;
         shown.and_then(|shown| shown.inner)
     }
@@ -563,21 +595,25 @@ fn call_row(ui: &mut egui::Ui, event: &AgentEvent, now: Instant) -> Option<Agent
     let asked = RichText::new(asked).monospace();
     let clicked = match &event.place {
         Some(place) => {
+            // A wrapping, clickable label: a long argument line (a journal
+            // entry, say) wraps to the pane instead of stretching it full
+            // across the window.
             let row = ui
-                .selectable_label(false, asked)
+                .add(egui::Label::new(asked).wrap().sense(egui::Sense::click()))
                 .on_hover_text(format!("Go to {}:{}", place.file, place.line));
             row.clicked().then(|| AgentPanelAction::GoTo(place.clone()))
         }
         None => {
-            ui.label(asked);
+            ui.add(egui::Label::new(asked).wrap());
             None
         }
     };
     let answer = RichText::new(format!("→ {}", event.answer)).small();
-    match event.is_error {
-        true => ui.label(answer.color(ERROR_COLOR)),
-        false => ui.label(answer.weak()),
+    let answer = match event.is_error {
+        true => answer.color(ERROR_COLOR),
+        false => answer.weak(),
     };
+    ui.add(egui::Label::new(answer).wrap());
     clicked
 }
 

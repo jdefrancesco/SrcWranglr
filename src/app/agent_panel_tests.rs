@@ -345,3 +345,108 @@ fn starting_a_fresh_run_clears_the_previous_transcript() {
     panel.set_in_app_running(true);
     assert!(panel.in_app_log.is_empty(), "a fresh run starts clean");
 }
+
+#[test]
+fn a_long_call_line_does_not_balloon_the_pane() {
+    // The reported bug: an agent writing a long journal_entry stretched the
+    // Agent pane full across the window (the call line was one unwrapped
+    // monospace row, and the pane sized to its content). The line must wrap
+    // and the pane hold near its own width.
+    struct W {
+        panel: AgentPanel,
+        serving: Serving,
+        central: f32,
+    }
+    let mut panel = AgentPanel::default();
+    let long = "memsets a full cupsBytesPerLine row per byte of input; with cupsHeight a \
+                few KB of commands can force minutes of memset in a filter"
+        .repeat(3);
+    panel.push(AgentEvent {
+        at: Instant::now(),
+        tool: "journal_entry".into(),
+        asked: long,
+        answer: "written in the journal".into(),
+        is_error: false,
+        place: None,
+    });
+    panel.set_open(true);
+    let mut harness = crate::app::fonts::test_harness()
+        .with_size(egui::vec2(900.0, 600.0))
+        .build_ui_state(
+            |ui, w: &mut W| {
+                w.panel.show(ui, Layout::default(), &w.serving, ("x", None));
+                w.central = ui.available_width();
+            },
+            W {
+                panel,
+                serving: Serving::On {
+                    folder: "/p".into(),
+                },
+                central: 0.0,
+            },
+        );
+    for _ in 0..8 {
+        harness.step();
+    }
+    let pane = 900.0 - harness.state().central;
+    assert!(
+        pane < 500.0,
+        "the Agent pane ballooned on a long line: {pane}px of a 900px window"
+    );
+}
+
+#[test]
+fn a_stale_ballooned_width_does_not_stick() {
+    // The user's live case: a width the pane had already ballooned to was
+    // persisted, so it reopened ballooned. Owning the width, SrcWranglr
+    // ignores egui's stored size, so the pane comes back to its own width.
+    struct W {
+        panel: AgentPanel,
+        serving: Serving,
+        central: f32,
+        seeded: bool,
+    }
+    let mut panel = AgentPanel::default();
+    panel.set_open(true);
+    let mut harness = crate::app::fonts::test_harness()
+        .with_size(egui::vec2(900.0, 600.0))
+        .build_ui_state(
+            |ui, w: &mut W| {
+                if !w.seeded {
+                    // The id egui keys the pane's stored width under.
+                    let id = ui
+                        .scope_id()
+                        .with_salt(egui::IdSalt::new(Layout::default().pane_id("agent_panel")));
+                    let ballooned =
+                        egui::Rect::from_min_size(egui::pos2(40.0, 0.0), egui::vec2(820.0, 600.0));
+                    ui.data_mut(|d| {
+                        d.insert_persisted(
+                            id,
+                            egui::PanelState {
+                                outer_rect: ballooned,
+                            },
+                        )
+                    });
+                    w.seeded = true;
+                }
+                w.panel.show(ui, Layout::default(), &w.serving, ("x", None));
+                w.central = ui.available_width();
+            },
+            W {
+                panel,
+                serving: Serving::On {
+                    folder: "/p".into(),
+                },
+                central: 0.0,
+                seeded: false,
+            },
+        );
+    for _ in 0..8 {
+        harness.step();
+    }
+    let pane = 900.0 - harness.state().central;
+    assert!(
+        pane < 500.0,
+        "the pane kept a stale ballooned width: {pane}px of a 900px window"
+    );
+}

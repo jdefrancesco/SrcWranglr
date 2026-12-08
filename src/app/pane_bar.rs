@@ -112,6 +112,70 @@ pub fn right_pane(id_salt: impl egui::AsIdSalt, width: f32) -> egui::Panel {
         .drag_to_open(false)
 }
 
+/// A dragged width within this of the asked-for one wasn't a real move.
+const DRAG_TOLERANCE: f32 = 0.5;
+/// A side pane is never sized past this share of the room beside it, so
+/// neither a drag nor an over-wide line can swallow the window.
+const MAX_SHARE: f32 = 0.8;
+
+/// A right pane whose width SrcWranglr keeps in `width`, rather than egui.
+///
+/// egui sizes a resizable panel to its content and persists that size. For a
+/// pane with variable-width content — an agent-log line, a Journal entry —
+/// that rule has two stable states, a sliver and a window-wide balloon, with
+/// no way back: a non-wrapping line stretches the pane to fit it, and the
+/// resulting width is stored and reloaded, so a size left by an older build
+/// (or by one wide frame) opens straight into the balloon. This forgets
+/// egui's stored width every frame and sizes the pane from `width`, which
+/// only a real drag of the resize handle changes — content, however wide,
+/// wraps to the pane instead of moving it. The pane always opens at a
+/// predictable width and recovers from any stale one. `min_width` is the
+/// narrowest it can be dragged (and the floor it recovers to); it never grows
+/// past `MAX_SHARE` of the room.
+pub fn owned_right_pane<R>(
+    ui: &mut egui::Ui,
+    id_salt: (&'static str, u32),
+    width: &mut f32,
+    min_width: f32,
+    is_open: &mut bool,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
+    // The id egui keys this panel's stored size — and its resize handle —
+    // under. Drop the stored size so the width below comes from `width`, not
+    // egui's content-derived memory, letting the pane recover from any width a
+    // past frame or build ballooned (or slivered) it to.
+    let id = ui.scope_id().with_salt(egui::IdSalt::new(id_salt));
+    ui.data_mut(|d| d.remove::<egui::PanelState>(id));
+    // A hard stop so neither a drag nor an over-wide line can take the window.
+    let cap = (ui.available_width() * MAX_SHARE).max(min_width);
+    let asked = (*width).clamp(min_width, cap);
+    let shown = egui::Panel::right(id_salt)
+        .resizable(true)
+        .drag_to_open(false)
+        .default_size(asked)
+        .size_range(egui::Rangef::new(min_width, cap))
+        .show_collapsible(ui, is_open, |ui| {
+            // Fill the pane so a short tab can't leave it a sliver; the width
+            // is `asked`, so this pins the content to the pane, not the pane to
+            // the content.
+            ui.set_min_width(ui.available_width());
+            add_contents(ui)
+        });
+    // Adopt a new width only from an actual drag of the resize handle. Content
+    // never touches the handle, so a long line can't change the pane's width.
+    let is_drag = ui
+        .ctx()
+        .read_response(id.with("__resize"))
+        .is_some_and(|r| r.dragged() || r.drag_stopped());
+    if let (true, Some(shown)) = (is_drag, &shown) {
+        let size = shown.response.rect.width().clamp(min_width, cap);
+        if (size - asked).abs() > DRAG_TOLERANCE {
+            *width = size;
+        }
+    }
+    shown
+}
+
 /// A small arrow that hides the pane at `edge`. Returns whether it was
 /// clicked.
 pub fn hide_button(ui: &mut egui::Ui, edge: Edge) -> bool {
