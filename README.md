@@ -2,6 +2,9 @@
 
 **A self-contained AI-assisted vulnerability-research workbench for C/C++: explore the code, find and confirm memory-safety bugs, and drive them toward an exploit — in one app.**
 
+<a href="https://nbots.com/bot/srcwranglr-v1-8" target="_blank"><img src="https://nbots.com/badge.svg" alt="Verified on NBOTS.COM" width="200" height="54" border="0"></a>
+
+
 SrcWranglr is a free, MIT-licensed desktop application for vulnerability research in C and C++ projects. Open a folder, pick a symbol, and follow its callers, dependencies, and uses alongside the source. Keep notes as you investigate, trace values across functions, and identify code worth reviewing or fuzzing — then confirm a bug and build toward a proof-of-concept without leaving the app.
 
 Written in Rust with [egui](https://github.com/emilk/egui) and [tree-sitter](https://tree-sitter.github.io/). Inspired by [Sourcetrail](https://github.com/CoatiSoftware/Sourcetrail), with an independent implementation that shares no code with it.
