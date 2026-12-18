@@ -130,7 +130,7 @@ impl Report<'_> {
             return;
         }
         out.push_str(&format!("## Journal ({})\n\n", self.journal.len()));
-        // Newest first, as the Journal tab shows them.
+        // Newest first, as the Notes pane shows them.
         for entry in self.journal.iter().rev() {
             let edited = if entry.updated == entry.created {
                 ""

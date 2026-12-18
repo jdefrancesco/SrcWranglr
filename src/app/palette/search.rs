@@ -53,7 +53,7 @@ pub enum Command {
     SaveSession,
     SaveSessionAs,
     OpenSession,
-    /// Opens the Journal tab of the Notes pane, ready to write in.
+    /// Opens the Notes pane with its write-box focused, ready to log.
     Journal,
     ExportBundle,
     ImportBundle,

@@ -1,7 +1,9 @@
-//! The Journal tab of the Notes pane: free-form entries you write as you
-//! audit (what you did, theories, what to try next), newest first, in
-//! Markdown, each with when it was written and the place it was written
-//! at (click it to go back there).
+//! The journal part of the Notes pane: free-form entries you write as you
+//! audit (what you did, theories, what to try next), in Markdown, each with
+//! when it was written and the place it was written at (click it to go back
+//! there). The pane merges these entries with the project's notes into one
+//! timeline (see `notes_panel`); this module renders the write-box and a
+//! single entry.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -58,14 +60,11 @@ pub struct JournalView {
     editing: Option<(usize, String)>,
     /// The entry whose deletion waits for a second click.
     confirming_delete: Option<usize>,
-    query: String,
     /// What went wrong with the last change.
     error: Option<String>,
     /// Each entry's text, parsed to Markdown blocks once, by a hash of the
     /// text, so it isn't re-parsed every frame.
     rendered: HashMap<u64, Vec<Block>>,
-    /// The entries the query last matched.
-    search: Option<Search>,
     /// Put the keyboard in the draft on the next frame.
     wants_focus: bool,
 }
@@ -81,73 +80,31 @@ impl JournalView {
         self.wants_focus = true;
     }
 
-    /// Draws the tab.
-    pub fn show(&mut self, ui: &mut egui::Ui, context: &JournalContext) -> Option<JournalAction> {
+    /// The box to write a new journal entry in, with Add and the last
+    /// error — the write-box at the top of the unified Notes & Journal pane.
+    pub fn write_box(
+        &mut self,
+        ui: &mut egui::Ui,
+        context: &JournalContext,
+    ) -> Option<JournalAction> {
+        // Drop stale Markdown renders for entries that are long gone (many
+        // edits in one session), so the cache can't grow without bound.
+        if self.rendered.len() > context.journal.entries().len() + SPARE_RENDERED {
+            self.rendered.clear();
+        }
+        // Where the notes and journal are saved, or why they can't be.
         match context.storage {
             Ok(place) => ui.weak(place),
             Err(error) => ui.label(RichText::new(visible(error)).color(ERROR_COLOR)),
         };
         let is_editable = context.storage.is_ok();
-        let mut action = ui
+        let action = ui
             .add_enabled_ui(is_editable, |ui| self.new_entry(ui, context))
             .inner;
         if let Some(error) = &self.error {
             ui.label(RichText::new(visible(error)).color(ERROR_COLOR));
         }
-        ui.add(
-            egui::TextEdit::singleline(&mut self.query)
-                .hint_text("Search the journal…")
-                .desired_width(f32::INFINITY),
-        );
-        ui.separator();
-        let entries = context.journal.entries();
-        if entries.is_empty() {
-            ui.weak(
-                "Nothing written yet. Keep a log here as you go: what you looked at, what you \
-                 think, what to try next.",
-            );
-            return action;
-        }
-        if self.rendered.len() > entries.len() + SPARE_RENDERED {
-            self.rendered.clear();
-        }
-        let shown = self.matching(entries);
-        // Every matched entry is drawn, newest first. The list used to guess
-        // each entry's height and draw only those in view, but a wrapped-
-        // Markdown entry's real height never matched the guess, so the moment
-        // one scrolled into view its slot resized and the whole list snapped
-        // around. Drawing them all keeps every height real and the layout
-        // stable; the Markdown parse is still cached per entry.
-        egui::ScrollArea::vertical()
-            .id_salt("journal_entries")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for index in shown {
-                    let picked = self.entry(ui, context, index, is_editable);
-                    action = picked.or(action.take());
-                }
-            });
         action
-    }
-
-    /// The indices of the entries the query matches, searched again only
-    /// when the query or the journal changes.
-    fn matching(&mut self, entries: &[Entry]) -> Vec<usize> {
-        let fingerprint = fingerprint(entries);
-        let is_current = self
-            .search
-            .as_ref()
-            .is_some_and(|s| s.query == self.query && s.fingerprint == fingerprint);
-        if !is_current {
-            self.search = Some(Search {
-                query: self.query.clone(),
-                fingerprint,
-                shown: shown_entries(entries, &self.query),
-            });
-        }
-        self.search
-            .as_ref()
-            .map_or_else(Vec::new, |s| s.shown.clone())
     }
 
     /// The box to write a new entry in, and Add.
@@ -191,9 +148,9 @@ impl JournalView {
         self.kept(context.journal.with_added(entry), JournalAction::Added)
     }
 
-    /// One entry: when, where (click to go there), its text, and Edit /
-    /// Delete.
-    fn entry(
+    /// One entry in the timeline: when, where (click to go there), its text,
+    /// and Edit / Delete. `index` is the entry's position in the journal.
+    pub fn entry_item(
         &mut self,
         ui: &mut egui::Ui,
         context: &JournalContext,
@@ -346,23 +303,6 @@ pub fn shown_entries(entries: &[Entry], query: &str) -> Vec<usize> {
         .rev()
         .filter(|&i| matches(&entries[i]))
         .collect()
-}
-
-/// What the query matched, and in which journal.
-struct Search {
-    query: String,
-    fingerprint: u64,
-    shown: Vec<usize>,
-}
-
-/// Changes when an entry is added, edited or deleted.
-fn fingerprint(entries: &[Entry]) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    entries.len().hash(&mut hasher);
-    for entry in entries {
-        (entry.created, entry.updated, entry.text.len()).hash(&mut hasher);
-    }
-    hasher.finish()
 }
 
 /// `net/parse.c:42 · parse_header`.

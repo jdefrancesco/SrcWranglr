@@ -52,7 +52,16 @@ fn harness(
                 storage: state.storage,
                 now: NOW,
             };
-            let Some(action) = state.view.show(ui, &context) else {
+            // Render the journal pieces as the unified Notes & Journal pane
+            // does: the write-box on top, then each entry newest-first.
+            let mut action = state.view.write_box(ui, &context);
+            let is_editable = context.storage.is_ok();
+            for index in shown_entries(context.journal.entries(), "") {
+                if let Some(picked) = state.view.entry_item(ui, &context, index, is_editable) {
+                    action = Some(picked);
+                }
+            }
+            let Some(action) = action else {
                 return;
             };
             match &action {
@@ -101,7 +110,6 @@ fn lists_entries_newest_first_with_when_and_where() {
 #[test]
 fn an_entry_added_is_linked_to_where_you_are() {
     let mut harness = harness(Journal::default(), Ok(SAVED));
-    harness.get_by_label_contains("Nothing written yet");
     type_draft(&mut harness, "Checked the length.");
     harness.get_by_label("Add Entry").click();
     harness.run();
@@ -223,14 +231,4 @@ fn every_entry_is_drawn_newest_first() {
     let newest = harness.get_by_label("Entry 199.").rect();
     let oldest = harness.get_by_label("Entry 000.").rect();
     assert!(newest.top() < oldest.top(), "newest first, all present");
-}
-
-#[test]
-fn the_fingerprint_changes_with_every_change() {
-    let journal = sample();
-    let before = fingerprint(journal.entries());
-    let edited = journal.with_text(1, "Theory: changed", NOW).expect("valid");
-    assert_ne!(fingerprint(edited.entries()), before);
-    assert_ne!(fingerprint(journal.without(0).entries()), before);
-    assert_eq!(fingerprint(sample().entries()), before);
 }

@@ -485,7 +485,7 @@ mod tests {
         }
         harness.run();
         assert!(harness
-            .query_by_label_contains("Notes & Bookmarks (")
+            .query_by_label_contains("Notes & Journal (")
             .is_none());
         harness.get_by_label("Notes").click();
         harness.run();
@@ -496,15 +496,17 @@ mod tests {
         }
         assert!(
             harness
-                .query_by_label_contains("Notes & Bookmarks (")
+                .query_by_label_contains("Notes & Journal (")
                 .is_some(),
             "the Notes pane did not render after its toggle"
         );
     }
 
     #[test]
-    fn clicking_the_journal_tab_keeps_the_pane_shown() {
+    fn filtering_to_journal_keeps_the_pane_shown() {
         let mut harness = window();
+        // Open the pane from its menu pill (the pane is shut, so "Notes" is
+        // unambiguous — the filter chips appear only once it is open).
         harness.get_by_label("Notes").click();
         harness.run();
         for _ in 0..20 {
@@ -512,19 +514,21 @@ mod tests {
         }
         assert!(
             harness
-                .query_by_label_contains("Notes & Bookmarks (")
+                .query_by_label_contains("Notes & Journal (")
                 .is_some(),
             "Notes pane did not open"
         );
-        // Switch to the Journal tab — the user's repro.
+        // Narrowing to the Journal filter must not make the pane vanish.
         harness.get_by_label("Journal").click();
         harness.run();
         for _ in 0..20 {
             harness.step();
         }
         assert!(
-            harness.query_by_label_contains("Journal (").is_some(),
-            "clicking the Journal tab made the whole pane disappear"
+            harness
+                .query_by_label_contains("Notes & Journal (")
+                .is_some(),
+            "filtering to Journal made the pane disappear"
         );
     }
 

@@ -1,5 +1,5 @@
 //! What the app does with the project's journal: reading it when a project
-//! opens, the Notes pane (whose Journal tab shows it), saving each change,
+//! opens, the Notes pane (which shows it in its timeline), saving each change,
 //! and going back to where an entry was written.
 
 use super::journal_view::{JournalAction, JournalContext};

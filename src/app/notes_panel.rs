@@ -1,15 +1,17 @@
-//! The Notes pane on the right. Its Notes & Bookmarks tab lists every
-//! note of the project, newest first, filterable (click one to go there);
-//! its Journal tab is the project's free-form audit log.
+//! The Notes pane on the right: one timeline of the project's notes,
+//! bookmarks and free-form journal entries, newest first. A write-box for a
+//! new journal entry sits on top; below it, a filter and a shared search,
+//! then the mixed list — notes show the code they point at (click to go
+//! there), journal entries show their Markdown text.
 
 use super::layout::Layout;
 use egui::RichText;
 
-use super::journal_view::{JournalAction, JournalContext, JournalView};
+use super::journal_view::{shown_entries, JournalAction, JournalContext, JournalView};
 use super::notebook::Notebook;
 use super::notes_actions::target_label;
 use super::pane_bar::{self, Edge};
-use crate::notes::store::{NOTES_DIR, NOTES_FILE};
+use crate::notes::journal::Entry;
 use crate::notes::{Note, NoteTarget, Notes};
 
 const DEFAULT_WIDTH: f32 = 280.0;
@@ -18,37 +20,47 @@ const DEFAULT_WIDTH: f32 = 280.0;
 /// the pane instead of ballooning it across the window; this is just the lower
 /// bound on that owned width. Kept just under `DEFAULT_WIDTH`.
 const MIN_WIDTH: f32 = 260.0;
-const ERROR_COLOR: egui::Color32 = egui::Color32::from_rgb(0xE0, 0x6C, 0x6C);
 
+/// Which kinds the timeline shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NotesFilter {
     #[default]
     All,
     Bookmarks,
-    WithText,
+    Notes,
+    Journal,
 }
 
 impl NotesFilter {
-    const ALL: [NotesFilter; 3] = [
+    const ALL: [NotesFilter; 4] = [
         NotesFilter::All,
         NotesFilter::Bookmarks,
-        NotesFilter::WithText,
+        NotesFilter::Notes,
+        NotesFilter::Journal,
     ];
 
     fn label(self) -> &'static str {
         match self {
             NotesFilter::All => "All",
             NotesFilter::Bookmarks => "Bookmarks",
-            NotesFilter::WithText => "Notes",
+            NotesFilter::Notes => "Notes",
+            NotesFilter::Journal => "Journal",
         }
     }
 
-    fn accepts(self, note: &Note) -> bool {
-        match self {
-            NotesFilter::All => true,
-            NotesFilter::Bookmarks => note.is_starred,
-            NotesFilter::WithText => !note.text.is_empty(),
-        }
+    /// Whether notes (and bookmarks) are shown under this filter.
+    fn shows_notes(self) -> bool {
+        matches!(self, Self::All | Self::Bookmarks | Self::Notes)
+    }
+
+    /// Whether journal entries are shown under this filter.
+    fn shows_journal(self) -> bool {
+        matches!(self, Self::All | Self::Journal)
+    }
+
+    /// Whether a particular note passes (bookmarks keeps only starred ones).
+    fn accepts_note(self, note: &Note) -> bool {
+        !matches!(self, Self::Bookmarks) || note.is_starred
     }
 }
 
@@ -60,16 +72,15 @@ pub enum NotesPanelAction {
     Journal(JournalAction),
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum NotesTab {
-    #[default]
-    Notes,
-    Journal,
+/// One line of the timeline: a note/bookmark, or a journal entry (by its
+/// index in the journal).
+enum Row<'a> {
+    Note(&'a Note),
+    Entry(usize),
 }
 
 pub struct NotesPanel {
     is_open: bool,
-    tab: NotesTab,
     filter: NotesFilter,
     query: String,
     journal: JournalView,
@@ -83,7 +94,6 @@ impl Default for NotesPanel {
     fn default() -> Self {
         Self {
             is_open: false,
-            tab: NotesTab::default(),
             filter: NotesFilter::default(),
             query: String::new(),
             journal: JournalView::default(),
@@ -107,10 +117,9 @@ impl NotesPanel {
         self.width = DEFAULT_WIDTH;
     }
 
-    /// Opens the pane on the Journal tab, ready to write in.
+    /// Opens the pane with the keyboard in the write-box, ready to log.
     pub fn open_journal(&mut self) {
         self.is_open = true;
-        self.tab = NotesTab::Journal;
         self.journal.focus_draft();
     }
 
@@ -154,74 +163,88 @@ impl NotesPanel {
         notebook: &Notebook,
         journal: &JournalContext,
     ) -> Option<NotesPanelAction> {
-        let title = match self.tab {
-            NotesTab::Notes => format!("Notes & Bookmarks ({})", notebook.notes().len()),
-            NotesTab::Journal => format!("Journal ({})", journal.journal.entries().len()),
-        };
-        if pane_bar::heading(ui, title, Edge::Right) {
+        let count = notebook.notes().len() + journal.journal.entries().len();
+        if pane_bar::heading(ui, format!("Notes & Journal ({count})"), Edge::Right) {
             self.is_open = false;
         }
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.tab, NotesTab::Notes, "Notes & Bookmarks");
-            ui.selectable_value(&mut self.tab, NotesTab::Journal, "Journal")
-                .on_hover_text("A log of your audit: what you did, theories, what to try next");
-        });
-        ui.separator();
-        match self.tab {
-            NotesTab::Notes => self.notes(ui, notebook),
-            NotesTab::Journal => self
-                .journal
-                .show(ui, journal)
-                .map(NotesPanelAction::Journal),
-        }
-    }
-
-    fn notes(&mut self, ui: &mut egui::Ui, notebook: &Notebook) -> Option<NotesPanelAction> {
-        storage_line(ui, notebook);
+        // The write-box for a new journal entry sits at the top of the pane.
+        let mut action = self
+            .journal
+            .write_box(ui, journal)
+            .map(NotesPanelAction::Journal);
         ui.horizontal(|ui| {
             for filter in NotesFilter::ALL {
                 ui.selectable_value(&mut self.filter, filter, filter.label());
             }
         });
-        let search = egui::TextEdit::singleline(&mut self.query)
-            .hint_text("Search notes…")
-            .desired_width(f32::INFINITY);
-        ui.add(search);
+        ui.add(
+            egui::TextEdit::singleline(&mut self.query)
+                .hint_text("Search notes & journal…")
+                .desired_width(f32::INFINITY),
+        );
         ui.separator();
-        let notes = listed(notebook.notes(), self.filter, &self.query);
-        if notes.is_empty() {
-            ui.weak(empty_hint(notebook.notes().is_empty()));
-            return None;
+        let rows = timeline(
+            notebook.notes(),
+            journal.journal.entries(),
+            self.filter,
+            &self.query,
+        );
+        if rows.is_empty() {
+            let is_empty = notebook.notes().is_empty() && journal.journal.entries().is_empty();
+            ui.weak(empty_hint(is_empty));
+            return action;
         }
+        let is_editable = journal.storage.is_ok();
         egui::ScrollArea::vertical()
+            .id_salt("notes_journal_timeline")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                notes.iter().filter_map(|note| note_row(ui, note)).last()
-            })
-            .inner
+                for row in rows {
+                    let picked = match row {
+                        Row::Note(note) => note_row(ui, note),
+                        Row::Entry(index) => self
+                            .journal
+                            .entry_item(ui, journal, index, is_editable)
+                            .map(NotesPanelAction::Journal),
+                    };
+                    action = picked.or(action.take());
+                }
+            });
+        action
     }
 }
 
-/// Where the notes are kept, or why they can't be saved.
-fn storage_line(ui: &mut egui::Ui, notebook: &Notebook) {
-    match notebook.load_error() {
-        Some(error) => {
-            ui.label(RichText::new(format!("Read-only: {error}")).color(ERROR_COLOR));
-        }
-        None if notebook.is_saved_to_disk() => {
-            ui.weak(format!("Saved in {NOTES_DIR}/{NOTES_FILE}"));
-        }
-        None => {
-            ui.weak("Demo project: notes aren't saved");
-        }
+/// The notes and journal entries to show, newest first, after the filter and
+/// the shared search. Notes and entries are merged by when each last changed.
+fn timeline<'a>(
+    notes: &'a Notes,
+    entries: &'a [Entry],
+    filter: NotesFilter,
+    query: &str,
+) -> Vec<Row<'a>> {
+    let mut rows: Vec<(u64, Row<'a>)> = Vec::new();
+    if filter.shows_notes() {
+        let notes = listed(notes, filter, query);
+        rows.extend(notes.into_iter().map(|n| (n.updated, Row::Note(n))));
     }
+    if filter.shows_journal() {
+        let shown = shown_entries(entries, query);
+        rows.extend(
+            shown
+                .into_iter()
+                .map(|i| (entries[i].updated, Row::Entry(i))),
+        );
+    }
+    rows.sort_by_key(|(updated, _)| std::cmp::Reverse(*updated));
+    rows.into_iter().map(|(_, row)| row).collect()
 }
 
-fn empty_hint(has_no_notes: bool) -> &'static str {
-    if has_no_notes {
-        "No notes yet. Use ☆ or Note… above the code, or right-click a line."
+fn empty_hint(is_empty: bool) -> &'static str {
+    if is_empty {
+        "Nothing here yet. Bookmark or note a line (☆ / Note… above the code, or \
+         right-click a line), or write a journal entry above."
     } else {
-        "No matching notes."
+        "Nothing matches."
     }
 }
 
@@ -246,7 +269,7 @@ fn note_row(ui: &mut egui::Ui, note: &Note) -> Option<NotesPanelAction> {
     action
 }
 
-/// The notes `filter` and `query` (case-insensitive, on the target and
+/// The notes the `filter` and `query` (case-insensitive, on the target and
 /// text) select, most recently changed first.
 pub fn listed<'a>(notes: &'a Notes, filter: NotesFilter, query: &str) -> Vec<&'a Note> {
     let needle = query.trim().to_lowercase();
@@ -257,7 +280,7 @@ pub fn listed<'a>(notes: &'a Notes, filter: NotesFilter, query: &str) -> Vec<&'a
     };
     let mut listed: Vec<&Note> = notes
         .iter()
-        .filter(|n| filter.accepts(n) && matches(n))
+        .filter(|n| filter.accepts_note(n) && matches(n))
         .collect();
     listed.sort_by_key(|n| std::cmp::Reverse(n.updated));
     listed
@@ -304,16 +327,54 @@ mod tests {
     }
 
     #[test]
-    fn filters_bookmarks_and_notes_with_text() {
+    fn bookmarks_filter_keeps_only_starred() {
         let notes = notes();
         assert_eq!(
             labels(&listed(&notes, NotesFilter::Bookmarks, "")),
             ["b::Close", "a::parse"]
         );
+        // The Notes filter keeps every note (journal entries are excluded in
+        // the timeline, not here).
         assert_eq!(
-            labels(&listed(&notes, NotesFilter::WithText, "")),
-            ["net.c:40", "b::Close"]
+            labels(&listed(&notes, NotesFilter::Notes, "")),
+            ["net.c:40", "b::Close", "a::parse"]
         );
+    }
+
+    #[test]
+    fn the_timeline_merges_notes_and_entries_newest_first() {
+        use crate::notes::journal::Entry;
+        let notes = notes(); // updated at 1, 3, 2
+        let entries = [
+            Entry::new("first look", None, 4),
+            Entry::new("later thought", None, 5),
+        ];
+        let rows = timeline(&notes, &entries, NotesFilter::All, "");
+        let order: Vec<String> = rows
+            .iter()
+            .map(|row| match row {
+                Row::Note(n) => target_label(&n.target),
+                Row::Entry(i) => format!("entry:{}", entries[*i].text),
+            })
+            .collect();
+        // Newest first across both kinds: entries at 5,4 then notes at 3,2,1.
+        assert_eq!(
+            order,
+            [
+                "entry:later thought",
+                "entry:first look",
+                "net.c:40",
+                "b::Close",
+                "a::parse"
+            ]
+        );
+        // The Journal filter drops the notes; Notes drops the entries.
+        assert!(timeline(&notes, &entries, NotesFilter::Journal, "")
+            .iter()
+            .all(|r| matches!(r, Row::Entry(_))));
+        assert!(timeline(&notes, &entries, NotesFilter::Notes, "")
+            .iter()
+            .all(|r| matches!(r, Row::Note(_))));
     }
 
     #[test]
@@ -496,15 +557,15 @@ mod resize_tests {
         // window as central space. A ballooned pane would shrink this toward 0.
         assert!(
             central > 500.0,
-            "the Journal tab ballooned the pane: only {central} central of 900"
+            "journal entries ballooned the pane: only {central} central of 900"
         );
     }
 
-    /// The user's live bug: hitting the Journal tab makes the whole pane
-    /// disappear. The balloon test above only checks the pane is *narrow*,
-    /// which also holds when it has vanished — so assert the heading renders.
+    /// The user's live bug: journal entries made the whole pane disappear.
+    /// The balloon test above only checks the pane is *narrow*, which also
+    /// holds when it has vanished — so assert the heading renders.
     #[test]
-    fn the_journal_tab_renders_the_pane() {
+    fn journal_entries_keep_the_pane_rendered() {
         use egui_kittest::kittest::Queryable;
         let project = Project::demo().expect("demo");
         let mut panel = NotesPanel::default();
@@ -544,8 +605,10 @@ mod resize_tests {
             );
         (0..40).for_each(|_| harness.step());
         assert!(
-            harness.query_by_label_contains("Journal (").is_some(),
-            "the Journal tab made the pane disappear"
+            harness
+                .query_by_label_contains("Notes & Journal (")
+                .is_some(),
+            "journal entries made the pane disappear"
         );
     }
 
@@ -650,7 +713,7 @@ mod resize_tests {
             (0..40).for_each(|_| harness.step());
             assert!(
                 harness
-                    .query_by_label_contains("Notes & Bookmarks (")
+                    .query_by_label_contains("Notes & Journal (")
                     .is_some(),
                 "the Notes pane did not render with a stuck width of {bad}"
             );
@@ -710,7 +773,7 @@ mod resize_tests {
         (0..40).for_each(|_| harness.step());
         assert!(
             harness
-                .query_by_label_contains("Notes & Bookmarks (")
+                .query_by_label_contains("Notes & Journal (")
                 .is_some(),
             "the Notes pane did not render with a stale ballooned PanelState"
         );
@@ -721,7 +784,7 @@ mod resize_tests {
         let (before, after) = widen_journal(true);
         assert!(
             after < before - 40.0,
-            "the Journal tab should stay wider after release: central space {before} -> {after}"
+            "the journal pane should stay wider after release: central space {before} -> {after}"
         );
     }
 

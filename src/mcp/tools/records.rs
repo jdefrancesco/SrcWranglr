@@ -62,7 +62,7 @@ pub fn journal_entry(ws: &Workspace, args: &JournalArgs, now: u64) -> Result<Str
 /// What the agent is told once its entry is in.
 pub fn written(entries: usize) -> String {
     format!(
-        "Written in the journal ({} in all). The user reads it in SrcWranglr's Notes pane, Journal tab.",
+        "Written in the journal ({} in all). The user reads it in SrcWranglr's Notes pane.",
         count(entries, "entry")
     )
 }
