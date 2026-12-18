@@ -91,7 +91,7 @@ pub fn build_graph(mut files: Vec<SourceFile>) -> CodeGraph {
     let ai_instructions_cut_short = instruction_comments::files_cut_short(&files);
     let ai_instructions = instruction_comments::by_file(&mut files, &functions);
     let file_contents = files.into_iter().map(|f| (f.path, f.contents)).collect();
-    CodeGraph {
+    let graph = CodeGraph {
         symbols,
         edges,
         file_contents,
@@ -106,7 +106,15 @@ pub fn build_graph(mut files: Vec<SourceFile>) -> CodeGraph {
         silencers_cut_short,
         ai_instructions,
         ai_instructions_cut_short,
-    }
+        races: Vec::new(),
+    };
+    // A bug in the race checks must not cost the whole index.
+    let races = std::panic::catch_unwind(|| crate::analysis::race::findings(&graph))
+        .unwrap_or_else(|_| {
+            eprintln!("race checks panicked; no race findings");
+            Vec::new()
+        });
+    CodeGraph { races, ..graph }
 }
 
 /// Each function definition's metrics, in file order.

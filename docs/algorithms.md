@@ -28,6 +28,7 @@ The audited project is treated as hostile throughout: every walk has a limit, fi
 | Rules from code | metavariable abstraction; anti-unification with LCS statement alignment | `src/analysis/similar/` |
 | Wrappers of risky calls | parameter pass-through matching | `src/analysis/wrappers.rs` |
 | Git history | keyword classification, commit walk by time, parallel blame in a sandbox process; commit-range diffs | `src/history/` |
+| Races and lock misuse | forward lockset data-flow (paths joined by intersection), lock-wrapper summaries, call-graph fixed point for entry locksets, thread windows | `src/analysis/race/`, `src/analysis/flow.rs` |
 | SARIF import | path containment, UTF-16 column conversion | `src/analysis/sarif.rs` |
 | Binary survey | magic-byte sniffing, ELF/PE/Mach-O header and symbol checks | `src/app/survey*`, `goblin` |
 
@@ -353,3 +354,49 @@ Every value taken from the code is written into the rule's YAML double-quoted wi
   - a library function's are every external call with that bare name.
   - Up to 200,000 are listed, sorted by file and place. The window builds its rows once, filters them only when the filter changes, and reads each visible row's line through a per-file index of line starts.
 - **Highlight:** a click finds the identifier around the clicked character. Every whole-word occurrence on each drawn line is then marked, up to 100 per line.
+
+## 15. Races and lock misuse
+
+`src/analysis/race/`, built on the control-flow walk in `src/analysis/flow.rs`, which the pointer-lifetime checks share.
+
+- **When it runs:** once, while indexing, on the indexing thread. The findings are stored with the graph, so listing findings doesn't repeat the work.
+- **Two passes over the files**, parsing each twice rather than holding every tree. Both passes spread the files over up to 8 threads, each with its own parser and a large stack.
+  - First, the shared variables each file declares, each function's lock summary, and whether the file has any function body to walk. Shared means globals and file statics, but not atomics, constants, thread-locals or lock objects. A function's `static` is keyed by its function.
+  - Second, one walk of every function body, in the files that have one.
+  - If a worker fails, there are no race findings rather than partial ones, because a missing file's locks would make other files' accesses look unprotected.
+- **Bodies skipped:** a body with a parse error, or one nesting more than 300 syntax levels deep. The walks recurse once per level, and generated code can nest thousands deep. The pointer-lifetime walk skips the same bodies.
+- **The walk** (`walk.rs`) is a forward data-flow over the syntax tree. Its state is the locks held for certain, each with how it was taken, plus the locks released on the path.
+  - Paths join by intersection.
+  - An `if` arm that ends in `return`, `break` or `goto` doesn't reach the join.
+  - A `goto` carries its state to its label. There it joins the code falling through, if that code can fall through. This handles the `goto out_unlock;` cleanup idiom. A `goto` back to an earlier label isn't followed.
+  - A loop, including a range-`for`, joins with skipping it. A `switch` keeps only what held before it. A `try` block joins each `catch`, walked from the state on entry.
+  - On an `if` that tests a lock call's result, directly or through the variable it was stored in, the lock is dropped on the arm where it failed. The primitive's convention decides which arm: zero means success for pthreads, non-zero for the kernel's trylock.
+  - A guard object holds its lock until its block ends, including when it is unlocked and locked again (`lk.unlock(); … lk.lock();`).
+  - Assigning a variable marks the locks reached through it as moved. After `cur = cur->next`, locking `cur->l` again is a different lock, not a double lock (hand-over-hand list locking).
+- **What it records:**
+  - every access to shared data, with the locks held. Global structs are field-sensitive: `g.a` and `g.b` are different variables;
+  - every call, with the locks held;
+  - the order locks nest in;
+  - misuse.
+
+  Locks are compared by a lenient key: a struct's lock by its field name (`.lock`), an element of a lock array by the array (`locks[]`).
+- **Misuse** is judged across a function's exits.
+  - A lock held at one exit while another exit doesn't hold it was not released.
+  - A lock released without being taken was held on entry. An exit that released it while another exit holds it didn't take it back.
+- **Summaries** (`summary.rs`) record two lists for each function: the locks every exit holds, having taken them, and the locks every exit has released, having been entered with them.
+  - A lock reached through a parameter is recorded by position and replaced with the call's argument.
+  - At a call, the callee is found in the same file first, else it must be the only definition. Same-named definitions that disagree give no summary. A summary counts only as protection.
+  - Argument positions skip comments, so `take(/* n */ 1, &a)` still lines up.
+  - Files with no lock names in them are skipped in the first pass.
+- **Threads** (`data_race.rs`, `program.rs`): each spawn call gives a routine (`pthread_create`'s third argument, …) and a window in the code that starts it.
+  - The window runs from the call to the first wait for it (`pthread_join`, `flush_work`…). With no wait, it runs to the end of the function and on into the callers' code after the call.
+  - Each side's functions are found by a fixed point over the call graph. The locks held at a call become the callee's entry locks, intersected over its callers. On the starter's side, only calls inside the window count.
+- **When two accesses race:**
+  - They touch the same variable, and their sides run at the same time: a routine against its starter, a routine against itself if it is started in a loop that doesn't join it, or two routines whose windows overlap.
+  - At least one of them writes.
+  - The locks at the two places share nothing. The locks at each place are the ones the walk recorded there plus the function's entry locks.
+- **Signals** (`signal.rs`): handlers come from `signal()`/`sigset()` and from stores into `sa_handler`/`sa_sigaction`. Everything a handler reaches is checked for calls missing from the async-signal-safe list, and for writes to non-`volatile` shared data used outside the handlers.
+- **Check-then-use** (`toctou.rs`), within one function:
+  - a path-checking call followed by a path-using call on the same normalized argument, with no `fstat`-like check after;
+  - two user-memory fetches of the same pointer, or of a pointer and a field inside it.
+- **Order inversion** (`misuse.rs`): each pair of locks taken nested in both orders, in two different functions, reported once at the later place. Both orders in one function only is the address-ordering idiom (`if (a < b)`), which locks two different objects.

@@ -12,6 +12,7 @@ use tree_sitter::{Node, Parser};
 
 use super::names;
 use super::state::{merge, Freed};
+use crate::analysis::flow::{self, Flow};
 use crate::analysis::{Finding, Severity};
 use crate::index::functions_holding_lines;
 use crate::model::{CodeGraph, SymbolId};
@@ -73,8 +74,11 @@ pub fn lifetimes(graph: &CodeGraph, file: &str, line: u32) -> Option<Lifetimes> 
     let mut parser = new_parser()?;
     let tree = parser.parse(source, None)?;
     let body = function_body_containing(tree.root_node(), line)?;
+    if flow::is_too_deep(body) {
+        return None;
+    }
     let mut events = Vec::new();
-    walk_stmt(file, source, body, &mut State::new(), &mut events);
+    walk_body(file, source, body, &mut events);
     if events.is_empty() {
         return None;
     }
@@ -160,11 +164,8 @@ fn walk_functions(file: &str, source: &str, root: Node, out: &mut Vec<Event>) {
     while let Some(node) = stack.pop() {
         if node.kind() == "function_definition" {
             if let Some(body) = node.child_by_field_name("body") {
-                // A body with a parse error (macros, `#ifdef` mid-statement)
-                // has unreliable control flow, which turns `free; return` plus
-                // a later use into false positives. Skip it rather than guess.
-                if !body.has_error() {
-                    walk_stmt(file, source, body, &mut State::new(), out);
+                if flow::is_walkable(body) {
+                    walk_body(file, source, body, out);
                 }
             }
             continue;
@@ -192,199 +193,38 @@ fn function_body_containing(root: Node, line: u32) -> Option<Node> {
     found?.child_by_field_name("body")
 }
 
-/// Carry the state through one statement, in source order.
-fn walk_stmt(file: &str, source: &str, node: Node, state: &mut State, out: &mut Vec<Event>) {
-    match node.kind() {
-        "compound_statement" => {
-            for stmt in named_children(node) {
-                walk_stmt(file, source, stmt, state, out);
-            }
-        }
-        "if_statement" => walk_if(file, source, node, state, out),
-        "for_statement" | "while_statement" | "do_statement" => {
-            walk_loop(file, source, node, state, out);
-        }
-        "switch_statement" => walk_switch(file, source, node, state, out),
-        // A `case`/`default` or goto label holds statements; walk them so the
-        // control flow inside (e.g. a returning `if`) is tracked, not flattened.
-        "case_statement" | "labeled_statement" => {
-            for child in named_children(node) {
-                walk_stmt(file, source, child, state, out);
-            }
-        }
-        // A preprocessor conditional compiles only one arm, so treat it like
-        // an `if`/`else`. `#elif` is itself a conditional (condition +
-        // alternative); `#else` just holds statements.
-        "preproc_ifdef" | "preproc_if" | "preproc_elif" => {
-            walk_preproc(file, source, node, state, out);
-        }
-        "preproc_else" => {
-            for stmt in preproc_body(node) {
-                walk_stmt(file, source, stmt, state, out);
-            }
-        }
-        _ => visit_expr(file, source, node, state, out),
+/// The memory walk as a [`Flow`]: the shared walker decides which paths
+/// join where; this says what each expression does to the freed set.
+struct Walker<'a> {
+    file: &'a str,
+    source: &'a str,
+    out: &'a mut Vec<Event>,
+}
+
+impl Flow for Walker<'_> {
+    type State = State;
+
+    fn expr(&mut self, node: Node, state: &mut State) {
+        visit_expr(self.file, self.source, node, state, self.out);
+    }
+
+    fn join(&self, paths: &[State]) -> State {
+        merge_states(paths)
+    }
+
+    /// Which `switch` case ran is conditional, so a free in one is "maybe".
+    fn weaken(&self, state: State) -> State {
+        state
+            .into_iter()
+            .map(|(name, freed)| (name, freed.demote()))
+            .collect()
     }
 }
 
-/// Both arms of an `if`, merged after the join. A branch whose control
-/// doesn't fall through (it `return`s, `goto`s, `break`s or `continue`s)
-/// never reaches the code after the `if`, so its state is excluded from the
-/// merge — this is what keeps `if (err) { free(p); return; } use(p);` from
-/// being flagged, the most common cleanup pattern.
-fn walk_if(file: &str, source: &str, node: Node, state: &mut State, out: &mut Vec<Event>) {
-    if let Some(cond) = node.child_by_field_name("condition") {
-        visit_expr(file, source, cond, state, out);
-    }
-    let mut arms = Vec::new();
-    if let Some(cons) = node.child_by_field_name("consequence") {
-        let mut branch = state.clone();
-        walk_stmt(file, source, cons, &mut branch, out);
-        if !terminates(cons) {
-            arms.push(branch);
-        }
-    }
-    match node.child_by_field_name("alternative") {
-        Some(alt) => {
-            // tree-sitter-c wraps the else body in an `else_clause`.
-            let body = if alt.kind() == "else_clause" {
-                alt.named_child(0).unwrap_or(alt)
-            } else {
-                alt
-            };
-            let mut branch = state.clone();
-            walk_stmt(file, source, body, &mut branch, out);
-            if !terminates(body) {
-                arms.push(branch);
-            }
-        }
-        // No else: the other path falls through with the entry state.
-        None => arms.push(state.clone()),
-    }
-    if !arms.is_empty() {
-        *state = merge_states(&arms);
-    }
-}
-
-/// A `#ifdef` / `#ifndef` / `#if` conditional (and its `#elif` chain). Only
-/// one arm is compiled, so walk it like an `if`/`else`: each arm from the
-/// entry state, an arm that can't fall through excluded from the merge, and no
-/// `#else` leaving a fall-through path with the entry state. Without this the
-/// guarded statements fell through to `visit_expr`, which flattens their
-/// control flow — turning two frees on mutually exclusive paths (e.g. the
-/// `#ifdef _WIN32` arm of a `realpath` shim) into a false double-free.
-fn walk_preproc(file: &str, source: &str, node: Node, state: &mut State, out: &mut Vec<Event>) {
-    let mut arms = Vec::new();
-    let body = preproc_body(node);
-    let mut branch = state.clone();
-    for stmt in &body {
-        walk_stmt(file, source, *stmt, &mut branch, out);
-    }
-    if !body.last().copied().is_some_and(terminates) {
-        arms.push(branch);
-    }
-    match node.child_by_field_name("alternative") {
-        Some(alt) => {
-            let mut branch = state.clone();
-            walk_stmt(file, source, alt, &mut branch, out);
-            if !terminates(alt) {
-                arms.push(branch);
-            }
-        }
-        // No `#else`: the other configuration compiles none of this, so that
-        // path falls through with the entry state.
-        None => arms.push(state.clone()),
-    }
-    if !arms.is_empty() {
-        *state = merge_states(&arms);
-    }
-}
-
-/// The guarded statements of a preproc conditional — its named children minus
-/// the directive's macro `name`/`condition` and its `#else`/`#elif`
-/// `alternative`.
-fn preproc_body(node: Node) -> Vec<Node> {
-    let name = node.child_by_field_name("name");
-    let condition = node.child_by_field_name("condition");
-    let alternative = node.child_by_field_name("alternative");
-    named_children(node)
-        .into_iter()
-        .filter(|child| {
-            Some(*child) != name && Some(*child) != condition && Some(*child) != alternative
-        })
-        .collect()
-}
-
-/// Whether control cannot fall out the bottom of `node` — it ends in a
-/// `return`/`goto`/`break`/`continue`, or is an if/else whose arms both do.
-fn terminates(node: Node) -> bool {
-    match node.kind() {
-        "return_statement" | "goto_statement" | "break_statement" | "continue_statement" => true,
-        // The last *statement*, skipping a trailing comment (`return; /* ok */`).
-        "compound_statement" => named_children(node)
-            .iter()
-            .rev()
-            .find(|child| child.kind() != "comment")
-            .copied()
-            .is_some_and(terminates),
-        "else_clause" => node.named_child(0).is_some_and(terminates),
-        "if_statement" => matches!(
-            (
-                node.child_by_field_name("consequence"),
-                node.child_by_field_name("alternative"),
-            ),
-            (Some(cons), Some(alt)) if terminates(cons) && terminates(alt)
-        ),
-        // A `#else` arm ends where its last statement does.
-        "preproc_else" => preproc_body(node)
-            .iter()
-            .rev()
-            .find(|child| child.kind() != "comment")
-            .copied()
-            .is_some_and(terminates),
-        // A preproc conditional terminates only if its guarded arm and its
-        // `#else`/`#elif` alternative both do (no fall-through configuration).
-        "preproc_ifdef" | "preproc_if" | "preproc_elif" => {
-            preproc_body(node).last().copied().is_some_and(terminates)
-                && node
-                    .child_by_field_name("alternative")
-                    .is_some_and(terminates)
-        }
-        _ => false,
-    }
-}
-
-/// A loop body may or may not run, so a free inside it is only "maybe". A
-/// `for`'s initializer runs once before the loop (often reassigning the
-/// pointer, e.g. `for (tmp = list; …)`); its update runs after the body.
-fn walk_loop(file: &str, source: &str, node: Node, state: &mut State, out: &mut Vec<Event>) {
-    if let Some(init) = node.child_by_field_name("initializer") {
-        visit_expr(file, source, init, state, out);
-    }
-    if let Some(cond) = node.child_by_field_name("condition") {
-        visit_expr(file, source, cond, state, out);
-    }
-    if let Some(body) = node.child_by_field_name("body") {
-        let mut ran = state.clone();
-        walk_stmt(file, source, body, &mut ran, out);
-        if let Some(update) = node.child_by_field_name("update") {
-            visit_expr(file, source, update, &mut ran, out);
-        }
-        *state = merge_states(&[state.clone(), ran]);
-    }
-}
-
-/// A `switch`: walk the body, then weaken frees to "maybe" since which case
-/// ran is conditional.
-fn walk_switch(file: &str, source: &str, node: Node, state: &mut State, out: &mut Vec<Event>) {
-    if let Some(body) = node.child_by_field_name("body") {
-        let mut inner = state.clone();
-        walk_stmt(file, source, body, &mut inner, out);
-        for freed in inner.values_mut() {
-            *freed = freed.demote();
-        }
-        *state = merge_states(&[state.clone(), inner]);
-    }
+/// Walk one function body from a fresh state, appending its events.
+fn walk_body(file: &str, source: &str, body: Node, out: &mut Vec<Event>) {
+    let mut walker = Walker { file, source, out };
+    flow::walk(&mut walker, source, body, &mut State::new());
 }
 
 /// Walk an expression for frees, reassignments and uses.
