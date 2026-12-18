@@ -122,8 +122,11 @@ impl SrcWranglrApp {
                 Ok("SrcWranglr is reading the report; its results will be in the user's Findings, under each tool's name. (Your findings tool lists SrcWranglr's own findings only.)".into())
             }
             // A dismissing verdict, clearing one, or any on a prompt
-            // injection waits for the user; an escalating one applies now.
-            AgentWrite::Verdict(change) if change.needs_approval() => {
+            // injection waits for the user, unless they auto-approve; an
+            // escalating one applies now.
+            AgentWrite::Verdict(change)
+                if change.needs_approval() && !self.agent_panel.is_auto_approving() =>
+            {
                 if self.agent_panel.queue_approval(change.clone()) {
                     Ok(format!(
                         "Asked the user to approve ({}). It isn't applied until they do; check a later findings call for the result.",
@@ -576,6 +579,23 @@ mod tests {
             TriageStatus::ConfirmedBug,
             "the dismissal isn't applied yet"
         );
+    }
+
+    #[test]
+    fn with_auto_approve_a_dismissal_applies_without_asking() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ctx = egui::Context::default();
+        let mut app = app_with_a_finding(dir.path());
+        crate::app::trust::trust(dir.path()).expect("trust");
+        app.are_project_files_trusted = true;
+        app.agent_panel.set_auto_approving(true);
+
+        let dismiss = AgentWrite::Verdict(verdict(dir.path(), VerdictStatus::FalsePositive));
+        let said = app.make_agent_write(&dismiss, &ctx).expect("applied");
+        assert!(said.contains("Recorded the verdict"), "{said}");
+        let triage = crate::notes::triage::load(dir.path()).expect("load");
+        assert_eq!(triage.entries().len(), 1);
+        assert_eq!(triage.entries()[0].status, TriageStatus::FalsePositive);
     }
 
     #[test]

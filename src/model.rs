@@ -328,6 +328,11 @@ pub struct CodeGraph {
     pub ai_instructions: HashMap<String, Vec<AiInstruction>>,
     /// Files with more of those comments than were kept.
     pub ai_instructions_cut_short: Vec<String>,
+    /// Concurrency findings (`analysis::race`), worked out once with the
+    /// graph: they take the whole program, and seconds on a large one, so
+    /// they are made on the indexing thread rather than wherever findings
+    /// are listed.
+    pub races: Vec<crate::analysis::Finding>,
 }
 
 impl CodeGraph {

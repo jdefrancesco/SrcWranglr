@@ -450,3 +450,67 @@ fn a_stale_ballooned_width_does_not_stick() {
         "the pane kept a stale ballooned width: {pane}px of a 900px window"
     );
 }
+
+#[test]
+fn auto_approve_is_off_until_ticked() {
+    let (reply, answer) = std::sync::mpsc::sync_channel(1);
+    let mut panel = AgentPanel::default();
+    assert!(!panel.is_auto_approving());
+    panel.queue_command("echo hi".into(), reply);
+    assert!(answer.try_recv().is_err(), "the command waits for the user");
+}
+
+#[test]
+fn auto_approving_lets_a_command_run_without_asking() {
+    let (reply, answer) = std::sync::mpsc::sync_channel(1);
+    let mut panel = AgentPanel::default();
+    assert_eq!(panel.set_auto_approving(true), None, "nothing was waiting");
+    panel.queue_command("make fuzz".into(), reply);
+    assert_eq!(answer.try_recv(), Ok(true));
+    assert!(panel.commands.is_empty(), "nothing left to approve");
+}
+
+#[test]
+fn unticking_auto_approve_asks_again() {
+    let (reply, answer) = std::sync::mpsc::sync_channel(1);
+    let mut panel = AgentPanel::default();
+    panel.set_auto_approving(true);
+    panel.set_auto_approving(false);
+    panel.queue_command("make fuzz".into(), reply);
+    assert!(answer.try_recv().is_err(), "the command waits for the user");
+}
+
+#[test]
+fn ticking_auto_approve_lets_everything_waiting_through() {
+    let (reply, answer) = std::sync::mpsc::sync_channel(1);
+    let mut panel = AgentPanel::default();
+    panel.set_in_app_running(true);
+    panel.queue_command("make fuzz".into(), reply);
+    panel.queue_approval(verdict("a", false));
+    panel.queue_approval(verdict("prompt-injection", true));
+    let mut harness = harness(panel);
+    harness
+        .get_by_label_contains("Auto-approve everything")
+        .click();
+    harness.run();
+    assert_eq!(answer.try_recv(), Ok(true), "the waiting command runs");
+    match harness.state().action.clone() {
+        Some(AgentPanelAction::ApplyVerdicts(v)) => assert_eq!(v.len(), 2),
+        other => panic!("{other:?}"),
+    }
+    assert!(harness.state().panel.is_auto_approving());
+}
+
+#[test]
+fn auto_approve_can_be_ticked_from_the_assessment_tab() {
+    let panel = AgentPanel {
+        tab: Tab::Assessment,
+        ..Default::default()
+    };
+    let mut harness = harness(panel);
+    harness
+        .get_by_label_contains("Auto-approve everything")
+        .click();
+    harness.run();
+    assert!(harness.state().panel.is_auto_approving());
+}

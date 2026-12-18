@@ -38,6 +38,11 @@ const REUSE_COLOR: egui::Color32 = egui::Color32::from_rgb(0x5A, 0xC0, 0x8A);
 const LIST_HEIGHT: f32 = 260.0;
 /// How often ages are redrawn while calls are shown.
 const AGE_REFRESH: Duration = Duration::from_secs(10);
+/// What ticking "Auto-approve everything" gives away.
+const AUTO_APPROVE_HINT: &str = "The agent runs every command and applies every verdict without \
+     asking you, including dismissals and verdicts on possible prompt injections. Code under \
+     audit can steer an agent, so this lets that code run commands on this machine. Off each \
+     time SrcWranglr starts.";
 
 /// Whether a tool call reused SrcWranglr's precomputed analysis, read raw
 /// source, or acted (a write, command, or scan).
@@ -102,6 +107,9 @@ pub struct AgentPanel {
     commands: Vec<(String, SyncSender<bool>)>,
     /// Whether an in-app run is going.
     in_app_running: bool,
+    /// Whether the agent's commands and risky verdicts go through without
+    /// asking. Not saved: off each time the app starts.
+    is_auto_approving: bool,
     pub assessment: AavrView,
     /// opencode and whether it lists SrcWranglr, once looked for.
     launcher: Option<Launcher>,
@@ -123,6 +131,7 @@ impl Default for AgentPanel {
             in_app_tool_calls: BTreeMap::new(),
             commands: Vec::new(),
             in_app_running: false,
+            is_auto_approving: false,
             assessment: AavrView::default(),
             launcher: None,
             width: DEFAULT_WIDTH,
@@ -256,8 +265,33 @@ impl AgentPanel {
         }
     }
 
-    /// Queues a command the in-app agent wants to run, for approval.
+    /// Whether the agent's requests go through without asking.
+    pub fn is_auto_approving(&self) -> bool {
+        self.is_auto_approving
+    }
+
+    /// Turns auto-approval on or off. Turning it on also lets through
+    /// whatever is already waiting: the commands now, the verdicts by the
+    /// returned action.
+    pub fn set_auto_approving(&mut self, is_on: bool) -> Option<AgentPanelAction> {
+        self.is_auto_approving = is_on;
+        if !is_on {
+            return None;
+        }
+        for (_, reply) in self.commands.drain(..) {
+            let _ = reply.send(true);
+        }
+        (!self.pending.is_empty())
+            .then(|| AgentPanelAction::ApplyVerdicts(std::mem::take(&mut self.pending)))
+    }
+
+    /// Queues a command the in-app agent wants to run, for approval, or
+    /// approves it at once while auto-approving.
     pub fn queue_command(&mut self, command: String, reply: SyncSender<bool>) {
+        if self.is_auto_approving {
+            let _ = reply.send(true);
+            return;
+        }
         self.commands.push((command, reply));
     }
 
@@ -411,6 +445,26 @@ impl AgentPanel {
         }
     }
 
+    /// The "Auto-approve everything" checkbox, orange while ticked. Ticking
+    /// it lets through what is already waiting.
+    fn auto_approve_toggle(&mut self, ui: &mut egui::Ui) -> Option<AgentPanelAction> {
+        let mut is_on = self.is_auto_approving;
+        let label = match is_on {
+            true => RichText::new("Auto-approve everything (the agent has full control)")
+                .color(PENDING_COLOR)
+                .strong(),
+            false => RichText::new("Auto-approve everything"),
+        };
+        let toggled = ui
+            .checkbox(&mut is_on, label)
+            .on_hover_text(AUTO_APPROVE_HINT)
+            .changed();
+        if !toggled {
+            return None;
+        }
+        self.set_auto_approving(is_on)
+    }
+
     /// The pending approvals, each with Approve/Reject. Returns the user's
     /// choice on the first they act on.
     fn approvals(&mut self, ui: &mut egui::Ui) -> Option<AgentPanelAction> {
@@ -532,6 +586,10 @@ impl AgentPanel {
         // Reachable on either tab while a run is going.
         if stop.is_some() {
             return stop;
+        }
+        // On either tab, so it can be ticked before starting a run.
+        if let Some(action) = self.auto_approve_toggle(ui) {
+            return Some(action);
         }
         if self.tab == Tab::Assessment {
             let launcher = self.launcher.clone().unwrap_or_default();

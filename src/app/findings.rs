@@ -168,6 +168,7 @@ fn own_findings(graph: &CodeGraph, list: &DangerousList) -> Vec<Finding> {
     found.extend(injection::findings(graph));
     found.extend(crate::analysis::memory::findings(graph));
     found.extend(crate::analysis::logic::findings(graph));
+    found.extend(graph.races.iter().cloned());
     found
 }
 
@@ -190,6 +191,7 @@ fn is_own(finding: &Finding) -> bool {
         risky::LIST_TOOL,
         silenced::TOOL,
         crate::analysis::logic::TOOL,
+        crate::analysis::race::TOOL,
     ]
     .contains(&finding.tool.as_str())
 }

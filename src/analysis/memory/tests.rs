@@ -297,3 +297,36 @@ fn a_function_that_did_not_parse_cleanly_is_skipped() {
     );
     assert!(found.is_empty(), "{found:?}");
 }
+
+#[test]
+fn freeing_again_at_an_error_label_after_a_return_is_fine() {
+    let found = rules(
+        "int f(char *p, int err) {\n\
+         \x20   if (err)\n\
+         \x20       goto fail;\n\
+         \x20   use(p);\n\
+         \x20   free(p);\n\
+         \x20   return 0;\n\
+         fail:\n\
+         \x20   free(p);\n\
+         \x20   return -1;\n\
+         }\n",
+    );
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn a_free_before_a_goto_carries_to_its_label() {
+    let found = rules(
+        "int f(char *p, int err) {\n\
+         \x20   if (err) {\n\
+         \x20       free(p);\n\
+         \x20       goto out;\n\
+         \x20   }\n\
+         \x20   return 0;\n\
+         out:\n\
+         \x20   return p[0];\n\
+         }\n",
+    );
+    assert_eq!(found, [("use-after-free".to_string(), 8)]);
+}
