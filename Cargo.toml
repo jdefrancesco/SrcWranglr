@@ -1,6 +1,6 @@
 [package]
 name = "srcwranglr"
-version = "1.9.1"
+version = "1.10.0"
 edition = "2021"
 # Dual-licensed: AGPL-3.0 for open-source use, or a commercial license. See LICENSING.md.
 license = "AGPL-3.0-only OR LicenseRef-Commercial"
