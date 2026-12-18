@@ -762,6 +762,20 @@ impl SrcWranglrApp {
             }
             Command::ResetLayout => {
                 self.layout = self.layout.reset();
+                // Side panes go back to closed (their startup state), and the
+                // SrcWranglr-owned widths back to default, so a pane stuck open
+                // at a bad size — which the generation bump alone can't fix,
+                // since these widths live outside egui — is always recoverable.
+                self.notes_panel.set_open(false);
+                self.notes_panel.reset_width();
+                self.agent_panel.set_open(false);
+                self.agent_panel.reset_width();
+                self.todo_panel.set_open(false);
+                self.findings_panel.set_open(false);
+                self.strings_panel.set_open(false);
+                self.history_panel.set_open(false);
+                self.matching_panel.set_open(false);
+                self.trace_panel.set_open(false);
                 ctx.memory_mut(egui::Memory::reset_areas);
                 self.status = Status::Info(
                     "Layout reset: panes and windows are back where they start.".into(),

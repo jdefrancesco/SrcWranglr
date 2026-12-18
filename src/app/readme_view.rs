@@ -167,10 +167,30 @@ fn block(ui: &mut egui::Ui, block: &Block) {
             marker,
             runs,
         } => {
+            // The text column that's left after the indent and the marker.
+            // A horizontal layout reports an unbounded `available_width`, so
+            // without pinning the text to this width it would not wrap: a long
+            // item would stretch the row to its full length and, in a
+            // content-sized pane (Notes/Journal), balloon the pane across the
+            // window (the "Journal disappears" bug).
+            let indent = LIST_INDENT * f32::from(*depth);
+            // Room taken by the gaps `horizontal_top` puts between the indent,
+            // the marker and the text, so the text column leaves space for them
+            // and the whole row never exceeds the available width.
+            let gaps = ui.spacing().item_spacing.x * 2.0;
+            let text_width =
+                (ui.available_width() - indent - MARKER_WIDTH - gaps).max(MARKER_WIDTH);
             ui.horizontal_top(|ui| {
-                ui.add_space(LIST_INDENT * f32::from(*depth));
+                ui.add_space(indent);
                 ui.add_sized([MARKER_WIDTH, 0.0], egui::Label::new(marker.as_str()));
-                text(ui, runs, None);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(text_width, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_max_width(text_width);
+                        text(ui, runs, None);
+                    },
+                );
             });
         }
         Block::Code(code) => {
@@ -390,6 +410,42 @@ mod tests {
         harness.run();
         let used = harness.state().used;
         assert!(used <= 275.0, "content overflowed the 260px width: {used}");
+    }
+
+    #[test]
+    fn long_list_items_wrap_instead_of_overflowing() {
+        // A list item's text is laid out inside a horizontal row, whose
+        // `available_width` is unbounded — so, left alone, a long item never
+        // wraps and stretches the row to its full length, ballooning the
+        // content-sized Notes/Journal pane across the window (the "Journal
+        // disappears" bug). Several wrapped list items must still fit the width.
+        use crate::app::readme::shown_markdown;
+
+        struct T {
+            blocks: Vec<Block>,
+            used: f32,
+        }
+        let line = "a long sentence that definitely must wrap across lines ".repeat(6);
+        let md = format!("- {line}\n- {line}\n  - nested {line}\n");
+        let mut harness = crate::app::fonts::test_harness()
+            .with_size(egui::vec2(360.0, 600.0))
+            .build_ui_state(
+                |ui, t: &mut T| {
+                    ui.set_max_width(260.0);
+                    markdown(ui, &t.blocks);
+                    t.used = ui.min_rect().width();
+                },
+                T {
+                    blocks: shown_markdown(&md),
+                    used: 0.0,
+                },
+            );
+        harness.run();
+        let used = harness.state().used;
+        assert!(
+            used <= 275.0,
+            "list items overflowed the 260px width: {used}"
+        );
     }
 
     #[test]

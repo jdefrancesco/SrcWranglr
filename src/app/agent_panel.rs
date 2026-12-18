@@ -167,6 +167,12 @@ impl AgentPanel {
         self.is_open = is_open;
     }
 
+    /// Puts the pane's owned width back to its default — part of a layout
+    /// reset, so a pane left stuck at a bad width can always be recovered.
+    pub fn reset_width(&mut self) {
+        self.width = DEFAULT_WIDTH;
+    }
+
     /// Whether each call should be shown as it comes.
     pub fn is_following(&self) -> bool {
         self.is_following

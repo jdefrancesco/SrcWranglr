@@ -101,6 +101,12 @@ impl NotesPanel {
         self.is_open = is_open;
     }
 
+    /// Puts the pane's owned width back to its default — part of a layout
+    /// reset, so a pane left stuck at a bad width can always be recovered.
+    pub fn reset_width(&mut self) {
+        self.width = DEFAULT_WIDTH;
+    }
+
     /// Opens the pane on the Journal tab, ready to write in.
     pub fn open_journal(&mut self) {
         self.is_open = true;
@@ -494,6 +500,55 @@ mod resize_tests {
         );
     }
 
+    /// The user's live bug: hitting the Journal tab makes the whole pane
+    /// disappear. The balloon test above only checks the pane is *narrow*,
+    /// which also holds when it has vanished — so assert the heading renders.
+    #[test]
+    fn the_journal_tab_renders_the_pane() {
+        use egui_kittest::kittest::Queryable;
+        let project = Project::demo().expect("demo");
+        let mut panel = NotesPanel::default();
+        panel.set_open(true);
+        panel.open_journal();
+        let longs = [
+            "Confirmed the SDP out-of-bounds read in `rtp.c:313` (stream peek, no NUL sentinel). Artifacts: `.aavr/crashes/sdp-oob-196/`, `.aavr/crashes/docker-easy/{crash-4b8b8c1e,sdp2-oob-196}`.",
+            "AV1 sequence header 45, parseAttributes 45, ParseFlacPicture 40, config_StringUnescape 40, json_unescape 36 with a reachability blocker.",
+        ];
+        let journal = (0..8).fold(Journal::default(), |j, i| {
+            j.with_added(crate::notes::journal::Entry::new(
+                longs[i % longs.len()],
+                None,
+                i as u64,
+            ))
+            .expect("added")
+        });
+        let mut harness = crate::app::fonts::test_harness()
+            .with_size(vec2(900.0, 600.0))
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, s: &mut S| {
+                    let context = JournalContext {
+                        journal: &s.journal,
+                        here: None,
+                        storage: Ok("in memory"),
+                        now: 0,
+                    };
+                    s.panel.show(ui, &s.notebook, &context, Layout::default());
+                },
+                S {
+                    panel,
+                    notebook: Notebook::open(&project),
+                    journal,
+                    central_avail: 0.0,
+                },
+            );
+        (0..40).for_each(|_| harness.step());
+        assert!(
+            harness.query_by_label_contains("Journal (").is_some(),
+            "the Journal tab made the pane disappear"
+        );
+    }
+
     /// The user's live bug: a width the Notes pane had ballooned to in a past
     /// session was persisted by egui, so on the next launch the pane reopened
     /// stretched across the window and never came back — the floored pin could
@@ -558,6 +613,106 @@ mod resize_tests {
         assert!(
             pane < 500.0,
             "the Notes pane kept a stale ballooned width: {pane}px of a 900px window"
+        );
+    }
+
+    /// Does the pane still render if its owned `width` got stuck at a bad
+    /// value (what a wild resize drag could leave, and what Reset Layout does
+    /// NOT clear)? Each case must still show the heading.
+    #[test]
+    fn a_bad_stuck_width_still_renders_the_pane() {
+        use egui_kittest::kittest::Queryable;
+        for bad in [f32::NAN, f32::INFINITY, 0.0, -50.0, 1.0e9, 50_000.0] {
+            let project = Project::demo().expect("demo");
+            let mut panel = NotesPanel::default();
+            panel.set_open(true);
+            panel.width = bad;
+            let mut harness = crate::app::fonts::test_harness()
+                .with_size(vec2(900.0, 600.0))
+                .with_accessibility_check(false)
+                .build_ui_state(
+                    |ui, s: &mut S| {
+                        let context = JournalContext {
+                            journal: &s.journal,
+                            here: None,
+                            storage: Ok("in memory"),
+                            now: 0,
+                        };
+                        s.panel.show(ui, &s.notebook, &context, Layout::default());
+                    },
+                    S {
+                        panel,
+                        notebook: Notebook::open(&project),
+                        journal: Journal::default(),
+                        central_avail: 0.0,
+                    },
+                );
+            (0..40).for_each(|_| harness.step());
+            assert!(
+                harness
+                    .query_by_label_contains("Notes & Bookmarks (")
+                    .is_some(),
+                "the Notes pane did not render with a stuck width of {bad}"
+            );
+        }
+    }
+
+    /// Repro: with a stale ballooned PanelState persisted (as app.ron would
+    /// hold from a past session), does the pane actually render its contents?
+    #[test]
+    fn a_stale_ballooned_width_still_renders_the_pane() {
+        use egui_kittest::kittest::Queryable;
+        struct B {
+            panel: NotesPanel,
+            notebook: Notebook,
+            journal: Journal,
+            seeded: bool,
+        }
+        let project = Project::demo().expect("demo");
+        let mut panel = NotesPanel::default();
+        panel.set_open(true);
+        let mut harness = crate::app::fonts::test_harness()
+            .with_size(vec2(900.0, 600.0))
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, b: &mut B| {
+                    if !b.seeded {
+                        let id = ui
+                            .scope_id()
+                            .with_salt(egui::IdSalt::new(Layout::default().pane_id("notes_panel")));
+                        let ballooned =
+                            egui::Rect::from_min_size(pos2(80.0, 0.0), vec2(820.0, 600.0));
+                        ui.data_mut(|d| {
+                            d.insert_persisted(
+                                id,
+                                egui::PanelState {
+                                    outer_rect: ballooned,
+                                },
+                            )
+                        });
+                        b.seeded = true;
+                    }
+                    let context = JournalContext {
+                        journal: &b.journal,
+                        here: None,
+                        storage: Ok("in memory"),
+                        now: 0,
+                    };
+                    b.panel.show(ui, &b.notebook, &context, Layout::default());
+                },
+                B {
+                    panel,
+                    notebook: Notebook::open(&project),
+                    journal: Journal::default(),
+                    seeded: false,
+                },
+            );
+        (0..40).for_each(|_| harness.step());
+        assert!(
+            harness
+                .query_by_label_contains("Notes & Bookmarks (")
+                .is_some(),
+            "the Notes pane did not render with a stale ballooned PanelState"
         );
     }
 

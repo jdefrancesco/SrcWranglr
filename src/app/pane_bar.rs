@@ -148,6 +148,11 @@ pub fn owned_right_pane<R>(
     ui.data_mut(|d| d.remove::<egui::PanelState>(id));
     // A hard stop so neither a drag nor an over-wide line can take the window.
     let cap = (ui.available_width() * MAX_SHARE).max(min_width);
+    // A wild drag (or a loaded NaN/Inf) must never poison the owned width: fall
+    // back to the floor, and heal the stored value so it can't recur.
+    if !width.is_finite() {
+        *width = min_width;
+    }
     let asked = (*width).clamp(min_width, cap);
     let shown = egui::Panel::right(id_salt)
         .resizable(true)
@@ -168,9 +173,12 @@ pub fn owned_right_pane<R>(
         .read_response(id.with("__resize"))
         .is_some_and(|r| r.dragged() || r.drag_stopped());
     if let (true, Some(shown)) = (is_drag, &shown) {
-        let size = shown.response.rect.width().clamp(min_width, cap);
-        if (size - asked).abs() > DRAG_TOLERANCE {
-            *width = size;
+        let size = shown.response.rect.width();
+        if size.is_finite() {
+            let size = size.clamp(min_width, cap);
+            if (size - asked).abs() > DRAG_TOLERANCE {
+                *width = size;
+            }
         }
     }
     shown
@@ -458,6 +466,83 @@ mod tests {
         }
         // Right after the menus and the name, not pushed to the far right.
         assert!(pills[0].left() - name_right < 40.0, "{:?}", pills[0]);
+    }
+
+    /// Regression for "the Notes pane won't show": with the three main panes
+    /// hidden (as the user's persisted layout had them), toggling Notes must
+    /// still render the pane.
+    #[test]
+    fn the_notes_pane_opens_from_its_toggle_with_main_panes_hidden() {
+        let mut harness = window();
+        // The user's persisted layout: all three main panes hidden.
+        {
+            let app = harness.state_mut();
+            app.layout = app
+                .layout
+                .with_symbols_shown(false)
+                .with_source_shown(false)
+                .with_graph_shown(false);
+        }
+        harness.run();
+        assert!(harness
+            .query_by_label_contains("Notes & Bookmarks (")
+            .is_none());
+        harness.get_by_label("Notes").click();
+        harness.run();
+        assert!(harness.state().notes_panel.is_open(), "is_open set");
+        // A few extra frames for any slide-in animation to finish.
+        for _ in 0..30 {
+            harness.step();
+        }
+        assert!(
+            harness
+                .query_by_label_contains("Notes & Bookmarks (")
+                .is_some(),
+            "the Notes pane did not render after its toggle"
+        );
+    }
+
+    #[test]
+    fn clicking_the_journal_tab_keeps_the_pane_shown() {
+        let mut harness = window();
+        harness.get_by_label("Notes").click();
+        harness.run();
+        for _ in 0..20 {
+            harness.step();
+        }
+        assert!(
+            harness
+                .query_by_label_contains("Notes & Bookmarks (")
+                .is_some(),
+            "Notes pane did not open"
+        );
+        // Switch to the Journal tab — the user's repro.
+        harness.get_by_label("Journal").click();
+        harness.run();
+        for _ in 0..20 {
+            harness.step();
+        }
+        assert!(
+            harness.query_by_label_contains("Journal (").is_some(),
+            "clicking the Journal tab made the whole pane disappear"
+        );
+    }
+
+    #[test]
+    fn reset_layout_closes_the_side_panes_so_a_stuck_pane_recovers() {
+        let (mut app, ctx) = demo_app();
+        for pane in [Pane::Notes, Pane::Agent, Pane::Findings, Pane::Trace] {
+            app.run_command(Command::TogglePane(pane), &ctx);
+            assert!(app.is_pane_shown(pane), "{pane:?} opened");
+        }
+        app.run_command(Command::ResetLayout, &ctx);
+        for pane in [Pane::Notes, Pane::Agent, Pane::Findings, Pane::Trace] {
+            assert!(!app.is_pane_shown(pane), "{pane:?} still open after reset");
+        }
+        // The main three return to shown.
+        for pane in [Pane::Symbols, Pane::Source, Pane::Graph] {
+            assert!(app.is_pane_shown(pane), "{pane:?} hidden after reset");
+        }
     }
 
     #[test]
