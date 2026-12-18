@@ -1,5 +1,6 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixDatagram;
 
 use serde_json::json;
 
@@ -80,8 +81,13 @@ fn a_socket_left_by_an_app_that_quit_is_replaced() {
     let (_dir, sockets) = short_dir();
     private_dir(&sockets).expect("folder");
     let path = socket_path(&sockets, Path::new(ROOT));
-    drop(UnixListener::bind(&path).expect("bind"));
-    assert!(path.exists(), "a listener leaves its file behind");
+    // Not a listener: one dropped here lives on, and takes connections,
+    // in a program another test starts at that moment until it execs (a
+    // fork copies every open file), so the app would rightly see it
+    // served. A socket that can't take a connection is what a quit app
+    // leaves, however long a copy of it lasts.
+    drop(UnixDatagram::bind(&path).expect("bind"));
+    assert!(path.exists(), "a socket leaves its file behind");
     let _host = Host::start(&sockets, Path::new(ROOT), echo()).expect("replaced");
     assert!(call(&sockets, Path::new(ROOT), "overview", &json!({})).is_some());
 }
