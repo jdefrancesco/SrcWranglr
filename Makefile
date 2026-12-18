@@ -11,6 +11,9 @@
 #   make uninstall    undo `make install`
 #   make check        format check, clippy and tests
 #   make icons        re-render assets/icon-*.png from assets/icon.svg (needs rsvg-convert)
+#   make screenshots  re-draw the README screens from the app itself, on memcached,
+#                     into target/screenshots/png, and rebuild the README slideshow
+#                     (needs ImageMagick and libwebp)
 #   make clean        remove dist/ and cargo's build output
 #
 # Variables: SIGN_IDENTITY (macOS codesign identity; default "-" = ad-hoc),
@@ -35,6 +38,13 @@ ICON_1024     := assets/icon-1024.png
 ICON_256      := assets/icon-256.png
 # The bundled fonts' licenses (SIL OFL), which ship with the binary.
 FONT_LICENSES := assets/fonts/LICENSE-SourceCodePro.md assets/fonts/LICENSE-Iosevka.md
+# The project the README screenshots show, at a pinned release so they don't drift.
+SCREENSHOT_REPO := https://github.com/memcached/memcached
+SCREENSHOT_TAG  := 1.6.47
+# In a folder named for the project, since the app shows the folder name.
+SCREENSHOT_SRC  := target/screenshots/$(SCREENSHOT_TAG)/memcached
+# The full-size PNGs stay out of git; only the slideshow built from them is kept.
+SCREENSHOT_PNG  := target/screenshots/png
 
 ifeq ($(OS),Windows_NT)
   PLATFORM := windows
@@ -60,7 +70,7 @@ WINDOWS_NAME  := $(APP)-$(VERSION)-windows-$(ARCH)
 
 .PHONY: all build test check package package-macos package-linux package-windows \
 	package-unsupported app dmg install install-macos install-linux uninstall \
-	uninstall-macos uninstall-linux icons clean
+	uninstall-macos uninstall-linux icons screenshots clean
 
 all: build
 
@@ -177,6 +187,19 @@ package-windows: build
 icons:
 	rsvg-convert -w 1024 -h 1024 $(ICON_SVG) -o $(ICON_1024)
 	rsvg-convert -w 256 -h 256 $(ICON_SVG) -o $(ICON_256)
+
+# Draws each screen offscreen with the real app (src/app/screenshots.rs).
+# TMPDIR=/tmp because the test's settings folder, and the agent socket in it,
+# live under TMPDIR, and a socket path must fit in 104 bytes; macOS's own
+# TMPDIR is too long for that.
+screenshots: $(SCREENSHOT_SRC)
+	TMPDIR=/tmp SCREENSHOT_PROJECT="$(CURDIR)/$(SCREENSHOT_SRC)" \
+	SCREENSHOT_OUT="$(CURDIR)/$(SCREENSHOT_PNG)" \
+	$(CARGO) test --release --locked readme_screenshots -- --ignored --nocapture
+	docs/screenshots/make-slideshow.sh $(SCREENSHOT_PNG)
+
+$(SCREENSHOT_SRC):
+	git clone --quiet --depth 1 --branch $(SCREENSHOT_TAG) $(SCREENSHOT_REPO) $@
 
 clean:
 	rm -rf dist

@@ -2,8 +2,10 @@
 name = "srcwranglr"
 version = "1.9.0"
 edition = "2021"
-license = "MIT"
+# Dual-licensed: AGPL-3.0 for open-source use, or a commercial license. See LICENSING.md.
+license = "AGPL-3.0-only OR LicenseRef-Commercial"
 repository = "https://github.com/jdefrancesco/SrcWranglr"
+publish = false
 
 [dependencies]
 eframe = { version = "0.37", features = ["persistence"] }
@@ -28,7 +30,10 @@ tree-sitter-cpp = "0.23"
 opt-level = 2
 
 [dev-dependencies]
-egui_kittest = "0.37"
+# wgpu, eframe and snapshot draw the README screenshots (src/app/screenshots.rs).
+egui_kittest = { version = "0.37", features = ["wgpu", "eframe", "snapshot"] }
+# The system-font fallback eframe gives the app (⌘ and the like), for the screenshots.
+egui_system_font_provider = "0.37"
 rmcp = { version = "3.10.0", features = ["client"] }
 tempfile = "3"
 

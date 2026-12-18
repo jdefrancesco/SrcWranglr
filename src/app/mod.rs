@@ -68,6 +68,8 @@ mod rule_library;
 mod rules_view;
 mod rules_wrappers;
 mod sarif_actions;
+#[cfg(test)]
+mod screenshots;
 mod session;
 mod session_actions;
 mod settings;

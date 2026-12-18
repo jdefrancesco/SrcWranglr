@@ -1,42 +1,48 @@
-# SrcWranglr
+# SrcWranglr - A C/C++ Agentic Augmented Vulnerability Research Platform
 
-**A self-contained AI-assisted vulnerability-research workbench for C/C++: explore the code, find and confirm memory-safety bugs, and drive them toward an exploit — in one app.**
+**A self-contained AI/AAVR vulnerability-research workbench for C/C++: explore the code, find and confirm memory-safety bugs, and drive them toward an exploit — in one app.**
 
 <a href="https://nbots.com/bot/srcwranglr-v1-8" target="_blank"><img src="https://nbots.com/badge.svg" alt="Verified on NBOTS.COM" width="200" height="54" border="0"></a>
 
 
-SrcWranglr is a free, MIT-licensed desktop application for vulnerability research in C and C++ projects. Open a folder, pick a symbol, and follow its callers, dependencies, and uses alongside the source. Keep notes as you investigate, trace values across functions, and identify code worth reviewing or fuzzing — then confirm a bug and build toward a proof-of-concept without leaving the app.
-
-Written in Rust with [egui](https://github.com/emilk/egui) and [tree-sitter](https://tree-sitter.github.io/). Inspired by [Sourcetrail](https://github.com/CoatiSoftware/Sourcetrail), with an independent implementation that shares no code with it.
-
-![SrcWranglr showing interactive code graphs, linked source, findings, project triage, and fuzz targets](docs/screenshots/slideshow.webp)
-
-[Quick start](#quick-start) · [An AAVR harness](#a-self-contained-aavr-harness) · [Features](#features) · [Proven in the field](#proven-in-the-field) · [Features planned](#features-planned) · [Limitations](#limitations) · [User guide](docs/guide.md) · [Algorithms](docs/algorithms.md) · [AI policy](#ai-policy)
+SrcWranglr is a free, open-source desktop application for vulnerability research in C and C++ projects, dual-licensed under the AGPL-3.0 with a commercial option (see [License](#license)). Open a folder, pick a symbol, and follow its callers, dependencies, and uses alongside the source. Keep notes as you investigate, trace values across functions, and identify code worth reviewing or fuzzing — then confirm a bug and build toward a proof-of-concept without leaving the app.
 
 
-## About
+![A tour of SrcWranglr on memcached: the trail view, call hierarchy, a data race, IPC map, fuzz targets and harness, a drafted Semgrep rule, a value trace, and the agent](docs/screenshots/slideshow.webp)
 
-I built **SrcWranglr** to help me understand C/C++ codebases while learning Rust. The core analysis code was written by hand; AI tools have assisted with GUI work, tests, and documentation.
+[Proven in the field](#proven-in-the-field) · [Highlights](#highlights) · [Quick start](#quick-start) · [Set up the AAVR agent](#set-up-the-aavr-agent) · [Features](#features) · [Limitations](#limitations) · [User guide](docs/guide.md) · [Algorithms](docs/algorithms.md) · [AI/LLM policy](#aillm-policy)
 
-Before the Rust re-write, the project used the working name *slurcetrail* and was written in Python for a prototype, then C, then I got side tracked by other things.
 
-## A self-contained AAVR harness
+## Proven in the field
+
+SrcWranglr has already helped find real, exploitable vulnerabilities in well-known open-source C/C++ projects — from memory corruption to remotely-triggered crashes, each reproduced end to end:
+
+| Project | What SrcWranglr helped find |
+|---|---|
+| [MiniUPnP](https://github.com/miniupnp/miniupnp) | 10 vulnerabilities, including a pre-authentication root shell — a proven end-to-end local code execution against `minissdpd` |
+| [nanoMODBUS](https://github.com/debevv/nanoMODBUS) | 16 confirmed memory-safety bugs in the Modbus RTU/TCP parsers, including out-of-bounds writes that overwrite a function pointer and redirect the library's next indirect call to an attacker-chosen address |
+| [PHP](https://github.com/php/php-src) | 3 confirmed bugs: a stack buffer overflow reachable from `XMLWriter::openUri`, and two out-of-bounds reads in the SOAP WSDL cache deserializer |
+| [UnrealIRCd](https://github.com/unrealircd/unrealircd) | A remotely-triggered integer-overflow abort (denial of service on hardened sanitizer builds) that any registered user can set off through channel mode `+H`, plus its server-to-server variants |
+| [VLC](https://github.com/videolan/vlc) | 7 issues in media demuxers and parsers reachable from crafted media or network input: 3 out-of-bounds reads and several 100%-CPU denial-of-service hangs |
+
+## Highlights
+
+- **Semgrep rules from the code you're reading.** Select a line, a range of lines, or several places that share a pattern, and **Find More Like This…** drafts a Semgrep rule, with exceptions for the checks and fixed code you point out. The **Semgrep Rules** window suggests rules for the project's own wrappers of risky calls and tests every rule with semgrep before it's saved.
+- **Fuzz harnesses, ready to edit.** Project Triage ranks the functions worth fuzzing. **Harness…** drafts a libFuzzer harness, an AFL++ persistent-mode harness, a dictionary of the constants the code compares, and a Makefile that builds them from the files the function needs.
+- **The IPC map of a project.** **Project Triage → IPC & Capabilities** (⌘⇧T) groups every IPC call by mechanism, each a click from its code. It covers pipes, sockets (Unix, netlink and network, told apart by `socket()`'s arguments), shared memory, message queues, signals, D-Bus, Mach/XPC, COM, RPC/ALPC and ioctl, plus process creation and dynamic loading. **Binaries & Hardening** does the same for built ELF, PE and Mach-O files from their imports, and lists their exploit mitigations.
+- **Bug finders built in.** Argument-aware checks of about 300 risky functions; use-after-free and double-free; and data races, lock misuse, signal-handler races and check-then-use bugs. No build or compilation database needed.
+- **An agent that does the legwork.** The AAVR agent works through SrcWranglr's own analysis instead of grepping. It builds the harnesses, runs them under sanitizers and reproduces crashes, with each command waiting for your approval. See [Set up the AAVR agent](#set-up-the-aavr-agent).
+
+## The whole AAVR loop in one app
 
 SrcWranglr is built to run the whole **AI-Assisted Vulnerability Research (AAVR)** loop in one application — find a candidate, confirm it, and drive it toward a working proof-of-concept — rather than stitching together a pile of separate tools:
 
 - **Find.** Interactive graphs and cross references to get oriented, argument-aware checks of about 300 risky functions, a pointer-lifetime engine for use-after-free and double-free, a lockset checker for data races, lock misuse and signal-handler races, optional `Semgrep`/`cppcheck`/`flawfinder` and imported CodeQL/SARIF, git-history fix leads, and a prompt-injection tripwire.
 - **Confirm.** A step-through **emulator** that runs a function over concrete inputs and flags a write past its buffer (CWE-787); an on-demand **agent review** of a function's memory operations; value traces that show whether input can reach a sink; and fuzz-target ranking by reach-ability and risk.
-- **Exploit.** Generate editable **libFuzzer** and **AFL++** harnesses with a dictionary of the constants the code compares and a Makefile, then — with the built-in **AAVR agent** — build and run them under sanitizers, reproduce the crash, and work toward a proof-of-concept, each command gated by your approval.
+- **Exploit.** Generate editable **libFuzzer** and **AFL++** harnesses with a dictionary of the constants the code compares and a Makefile, then — with the built-in **AAVR agent** — build and run them under sanitizers, reproduce the crash, and work toward a proof-of-concept, each command waiting for your approval unless you hand it full control.
 - **Record & hand off.** Notes, bookmarks, a journal, finding verdicts, a shareable audit bundle, a Markdown report, and a diagnostics log — so a whole engagement lives in one place.
 
-Everything runs locally. External analyzers and MCP clients are optional add-ons, not requirements: the graph, the built-in analysis, the emulator, the harness generation, and the agent (with your own model and key) all work on their own.
-
-## Proven in the field
-
-SrcWranglr has already helped find real, exploitable memory-safety bugs in well-known open-source C/C++ projects, including:
-
-- **[MiniUPnPd](https://github.com/miniupnp/miniupnp)** — 10 vulnerabilities, including a pre-authentication remote code execution.
-- **[UnrealIRCd](https://github.com/unrealircd/unrealircd)** — 2 vulnerabilities, including remote code execution under certain circumstances.
+Everything runs locally; only the agent talks to the outside, sending the code it reads to the model endpoint you choose. External analyzers and MCP clients are optional add-ons, not requirements: the graph, the built-in analysis, the emulator, the harness generation, and the agent (with your own model and key) all work on their own.
 
 ## Quick start
 
@@ -57,6 +63,47 @@ cargo run --release --locked -- ~/code/myproject
 Indexing reads source directly; you do not need to build the project or provide a compilation database. It runs in the background, supports cancellation, and respects `.gitignore`. See [limitations](#limitations) for indexing and analysis boundaries.
 
 `Semgrep`, `cppcheck`, and `flawfinder` are **optional**. Install them separately to use their integrations; the graph, navigation, and built-in analysis work without them. See [external analyzers](#bring-in-external-analyzers) for what each adds, and **File → Settings…** for tool discovery and editor options.
+
+To use the agent, [set it up](#set-up-the-aavr-agent) next.
+
+## Set up the AAVR agent
+
+This is what turns `SrcWranglr` into an AWESOME harness that efficiently finds real vulnerabilities, generates PoCs, and crafts a report.
+
+**NOTE: Before you kick off your agent, the workflow I normally use involves first running all the static analysis tools, which generate many findings. Remember you can generate per-project semgrep rules to apply and also auto-generate fuzz harnesses for AFL++/LibFuzzer but I personally let the agent dispatch fuzzing**
+
+The agent runs the find → confirm → exploit loop over SrcWranglr's analysis. It runs two ways: inside `SrcWranglr` with a model you configure, or in [opencode](https://opencode.ai), which drives `SrcWranglr` through its MCP server. Set it up once:
+
+1. **Install the AAVR skills.** They are the workflows an assessment follows: recon, attack surface, static analysis, triage, harness generation, fuzzing, crash triage, variant analysis and the report. opencode needs them to run an assessment, and the Agent pane's **Assessment** tab shows what they produce:
+
+   ```bash
+   cd aavr-opencode-skills
+   ./install.sh            # --skills-only skips the slash commands
+   ```
+
+   Restart opencode afterwards. The [skills README](aavr-opencode-skills/README.md) covers a per-project install and an optional private Semgrep corpus. The in-app agent carries its own copy of the workflow, so it runs without them.
+
+2. **Choose a model.** For the in-app agent, open **File → Settings… → Agent** and enter a model, an API key and the endpoint of any OpenAI-compatible chat API (left blank, it uses Z.ai's). For opencode, choose the model in opencode as usual.
+
+3. **Connect opencode** (skip this if you only use the in-app agent). Click **Connect SrcWranglr to opencode** in the Assessment tab, or run:
+
+   ```bash
+   opencode mcp add --global srcwranglr -- /Applications/SrcWranglr.app/Contents/MacOS/srcwranglr --mcp
+   ```
+
+   Other MCP clients, such as Claude Code, can add the same command as a local server.
+
+4. **Start an assessment.** Open a project, then use the **Agent** pane's **Assessment** tab:
+   - **Run in SrcWranglr** runs the agent inside the app. It can build and run harnesses, fuzz and reproduce crashes.
+   - **Start Assessment in opencode** opens opencode on the project in a terminal and runs the `aavr-orchestrate` skill with SrcWranglr's tools. You can also run `/aavr` in opencode yourself.
+   - **Review new findings** has the in-app agent confirm or reject each finding that has no verdict yet, such as new Semgrep results or an imported report.
+
+While it runs:
+
+- **Follow it.** The **Calls** tab lists every tool call; click one to see the code it looked at, or tick **Follow the agent**. The Assessment tab shows the run's phases, candidates, attack surfaces, fuzz targets and crashes. Confirmed candidates also appear in Findings, tagged `AAVR agent`.
+- **Approve or hand over control.** Each command the in-app agent wants to run waits for **Approve** or **Deny**. Any verdict that would dismiss a finding, clear a verdict, or touch a possible prompt injection waits for **Approve** or **Reject**. Tick **Auto-approve everything** to give the agent full control; it's off each time SrcWranglr starts. **Stop agent** halts the run and kills anything it's running.
+- **What it can change.** The agent adds notes and journal entries marked `[agent]` below yours, imports SARIF reports, and records verdicts. It can't change or remove your notes, and its verdicts never make a project trusted.
+- **Prompt-injection tripwire.** Comments and strings that read like instructions to an AI, or hide text in invisible characters, are findings. Confirm one and SrcWranglr withholds it from agents; unreviewed ones are marked wherever the agent sees them.
 
 ## Features
 
@@ -82,7 +129,7 @@ The **Trail** view keeps the selected symbol in the center, its callers on the l
 | Follow a value | Trace backward to its origin, forward to risky calls, or between a source variable and a call you choose. Each path links to its source lines. |
 | Find related code | Draft `Semgrep` rules from a line, a range of lines, or several places that share a pattern, with exceptions for checks and fixed code. Manage your own and the project's rules in the **Semgrep Rules** window, which also suggests rules for the project's wrappers of risky calls. Find functions and blocks with similar syntax, or filter functions by library-call behavior. |
 | Choose fuzz targets | Rank candidates using input reach-ability, risky calls, complexity, and signatures. Draft editable harnesses for `libFuzzer` and for AFL++'s persistent mode, with `TODO`s where manual work is needed, a dictionary of the constants the code compares, and a Makefile that builds them from the files the function needs. |
-| Survey a project | Inspect languages, build metadata, function complexity, IPC and capabilities, and ELF/PE/Mach-O binaries with hardening information. |
+| Survey a project | **Project Triage** (⌘⇧T) shows languages, build metadata, function complexity and fuzz targets; an **IPC & Capabilities** tab grouping IPC calls by mechanism; and ELF/PE/Mach-O binaries with their hardening and the IPC their imports point to. |
 | Review past fixes | Find commits whose messages suggest bug or security fixes, inspect the lines they still own in the current checkout, and list the CVEs they name, with links to NVD. |
 | Audit a commit range | Compare the checkout with a tag, branch or commit: list the changed functions (most findings first), files and commits, mark changed lines in the source, and narrow Findings to the changed code. |
 
@@ -104,15 +151,6 @@ SrcWranglr runs these tools on the project and puts their results in **Findings*
 The audited code can't silence these tools: SrcWranglr ignores its `// nosemgrep`, `cppcheck-suppress`, and `Flawfinder: ignore` comments, and lists each such comment as a finding of its own.
 
 Install them with `brew install semgrep cppcheck flawfinder`, or `pipx install semgrep flawfinder` and your system's `cppcheck` package.
-
-### Drive it with an AAVR agent
-
-The agent is the engine of the harness: it runs the find → confirm → exploit loop over SrcWranglr's own tools, inside the app or from an external client.
-
-- **MCP server:** opencode, Claude Code and other MCP clients ask SrcWranglr for symbols, call graphs, cross references, findings and strings instead of grepping and reading whole files (`srcwranglr --mcp`). With the app open, the agent shares its index, and the **Agent** pane shows each call as it comes; notes the agent adds appear in Notes.
-- **AAVR assessments:** start a run of AAVR vulnerability-research skills in opencode from the Agent pane, and follow it there: phases, candidates, attack surfaces, fuzz targets and crashes, each a click from its code. The agent gets tools for each phase: input paths, value traces, fuzz-target ranking, harness drafts with Makefiles, semgrep rule drafts, journal entries and SARIF import. The run's confirmed candidates also appear in the Findings window, tagged `AAVR agent` so you can tell them from the scanners'. The skills ship in [`aavr-opencode-skills/`](aavr-opencode-skills/) — install them into opencode with `./install.sh` there (`--skills-only` to skip the slash commands), then run `/aavr`.
-- **Run the agent inside SrcWranglr:** instead of an external client, set a model and API key in **Settings → Agent** and click **Run in SrcWranglr** on the Agent pane — SrcWranglr drives the same AAVR workflow itself. With your approval for each command, it builds the harnesses it drafts, runs them under sanitizers, and reproduces crashes; the live transcript, the command approvals, and a **Stop** that halts the run and anything it is running are all in the Agent pane. Tick **Auto-approve everything** there to give the agent full control: its commands and verdicts go through without asking (off each time SrcWranglr starts). This is the one time SrcWranglr runs code from the tree — see [Limitations](#limitations).
-- **Prompt-injection tripwire:** comments and strings that read like instructions to an AI (or hide text in invisible characters) are findings. Confirm one and SrcWranglr withholds it from agents; unreviewed ones are marked wherever the agent sees them.
 
 ### Keep your investigation organized
 
@@ -153,7 +191,7 @@ SrcWranglr uses tree-sitter for syntax-based indexing and heuristic name resolut
 - **Analysis coverage:** unresolved indirect calls, function pointers, pointer aliases, and checks that constrain a value are not fully modeled. Reachability can include calls that do not receive the input, and a finding without an input tag is not proven unreachable. A displayed trace describes a possible path, not a confirmed vulnerability.
 - **Resource limits:** indexing defaults to 100,000 source files and skips files larger than 2 MiB with a warning; raise the per-file limit in **Settings → Indexing** (up to 1 GiB) to take in large amalgamated or generated sources such as `sqlite3.c`. Analysis also has time and traversal limits and reports when a trace is cut short.
 - **Harness drafts:** generated fuzz harnesses need review and may need changes before they compile, particularly around macros, include order, and project-specific types.
-- **Running code:** SrcWranglr indexes the project and never builds or runs it — with one exception. When the in-app agent asks to run a command and you approve it, that command runs in the project folder, which executes code from the tree you are auditing. Treat an unfamiliar tree as hostile: read each command before approving, leave **Auto-approve everything** off for code you don't trust, and the external MCP server never runs commands at all.
+- **Running code:** SrcWranglr indexes the project and never builds or runs it — with one exception. When the in-app agent asks to run a command and you approve it, that command runs in the project folder, which executes code from the tree you are auditing. Treat an unfamiliar tree as hostile: read each command before approving it, and leave **Auto-approve everything** off for code you don't trust. The external MCP server never runs commands at all.
 
 Detailed behavior is documented in the [user guide](docs/guide.md#limitations).
 
@@ -187,7 +225,7 @@ For example, open **LevelDB** at a function in the call hierarchy:
 srcwranglr ~/code/leveldb --symbol leveldb::DBImpl::Write --view calls
 ```
 
-Use `--triage` to open the project survey after indexing, and `--mcp` to serve a project to an AI agent ([setup](docs/guide.md#agents-mcp)), such as `opencode mcp add --global srcwranglr -- /Applications/SrcWranglr.app/Contents/MacOS/srcwranglr --mcp`. See the [command-line reference](docs/guide.md#command-line) for all options.
+Use `--triage` to open the project survey after indexing, and `--mcp` to serve a project to an AI agent ([setup](#set-up-the-aavr-agent)), such as `opencode mcp add --global srcwranglr -- /Applications/SrcWranglr.app/Contents/MacOS/srcwranglr --mcp`. See the [command-line reference](docs/guide.md#command-line) for all options.
 
 ## Development
 
@@ -195,6 +233,12 @@ Run the format check, Clippy, and tests:
 
 ```sh
 make check
+```
+
+Re-draw the README's screenshots from the app itself (offscreen, on a pinned memcached release) and rebuild the slideshow; needs ImageMagick and libwebp:
+
+```sh
+make screenshots
 ```
 
 Inspect the syntax tree of a C/C++ file:
@@ -220,15 +264,20 @@ Planned additions include:
 - Following values through pointer aliases.
 - Richer semantic indexing and search beyond syntax shapes and call behaviors.
 - Collecting useful seed corpora for fuzz targets.
-- More tools for agents (traces, source-to-sink paths, git history, fuzz targets and harnesses), and MCP prompts for explaining a function, triaging a finding, and drafting a rule from a description.
+- More tools for agents (source-to-sink paths and git history), and MCP prompts for explaining a function, triaging a finding, and drafting a rule from a description.
 
 
-## AI Policy
+## About
 
-This project was ported from software I had been working on years ago. I decided to perform a rewrite in Rust for learning if I am capable of writing real tools in Rust. Oh, also because "Rustaceans" are relentless zealots who pushed it so hard that
-knowing it has become a requirement for a lot of system development. The cult of Rust can give it a rest now though that us unlikely to happen heheh...
+I built `SrcWranglr` to help me browse and audit large C/C++ codebases for potential vulnerabilities and general understanding. In the past I tried *SourceTrail* which is defunct but I loved its graphing/datastructure view that I made sure would be a feature in SrcWranglr. *Understand* is a commercial tool which is clunky, slow, and massively overpriced in my opinion. Since I wanted to learn and develop my first large Rust project I figured `SrcWranglr` would be a perfect fit.. The core analysis code was written by hand; AI tools have assisted with GUI work, tests, and documentation.
 
-When this project began, the majority of the code was **manually written**, with AI assisting mainly:
+Before the development of `SrcWranglr` I had written a similar tool in Python called *SlurceTrail* circa 2017. It was essentially just a prototype for testing out different static analysis techniques that are now working `SrcWranglr` features. Things like taint analysis, semantic/behavior matching, running a plethora of static analyzers over a codebase then parse out the false positives, etc..  Then came LLMs and I re-imagined the tool to also act as a super-harness for models. The tool does most of the initial heavy lifting and then you can fire up your agent to continue your analysis in several stages that I personally go through when I do Vulnerability Research on a given target. 
+
+## AI/LLM Policy
+
+This project was ported from software I had been working on years ago (see [About](#about)). I decided to perform a rewrite in Rust as I am forced to use it these days for various endeavors due to the hype around the language that I think is a bit misplaced. I will blame that on the "Rustaceans" who are relentless zealots that pushed Rust so hardcore that learning it has become a requirement if you do a lot of system development. The cult of Rust seems to have won now so you all can give it a rest... Sheesh.
+
+When this project began, the core aspects of the code were **manually written** but AI assisted with:
 
 1. The GUI. Writing UIs isn't something I find thrilling.
 2. Documentation found in the repository.
@@ -237,18 +286,8 @@ When this project began, the majority of the code was **manually written**, with
 
 As the tool has grown, that balance has shifted. At this point the majority of the code may no longer be hand-written. The core analysis engine still reflects hand-crafted design decisions, but AI now does much of the actual authoring.
 
-That being said, blind usage of LLMs aren't acceptable. AI has become very useful but I am a strong believer that humans
-need to be driving and crafting a deep understanding of their code. Prototyping, helping debug difficult problems, and security review are
-also acceptable uses of LLMs. So please, if you plan to contribute use AI as a tool and exercise discretion. AI Slop can easily derail otherwise awesome 
-project, 
-
-## Acknowledgements
-
-- Inspired by [Sourcetrail](https://github.com/CoatiSoftware/Sourcetrail) by Coati Software, now archived. `SrcWranglr` is an independent implementation and shares no code with it.
-- Screenshots show [LevelDB](https://github.com/google/leveldb) (BSD-3-Clause, © The LevelDB Authors).
-- Bundles the fonts [Source Code Pro](https://github.com/adobe-fonts/source-code-pro) (© Adobe) and [Iosevka](https://github.com/be5invis/Iosevka) (© Renzhi Li), both under the SIL Open Font License 1.1, and [Ubuntu](https://github.com/google/fonts/tree/main/ufl/ubuntu) Regular and Medium (© Canonical Ltd.) under the Ubuntu Font License 1.0; see [assets/fonts](assets/fonts).
-- Built on [egui/eframe](https://github.com/emilk/egui), [tree-sitter](https://github.com/tree-sitter/tree-sitter) with [tree-sitter-cpp](https://github.com/tree-sitter/tree-sitter-cpp), [ignore](https://github.com/BurntSushi/ripgrep/tree/master/crates/ignore), [rfd](https://github.com/PolyMeilleur/rfd), [nucleo-matcher](https://github.com/helix-editor/nucleo), [gitoxide](https://github.com/GitoxideLabs/gitoxide), and [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark).
+That being said, **blind usage of LLM output isn't acceptable if you plan to contribute to this project!** AI has become very useful but I am a strong believer that humans still need to be the primary drivers who still need a deep understanding of the code. Prototyping, helping debug difficult problems, and security reviews are also great uses of LLMs. So please, if you plan to help with the project make sure that AI is used as a **tool** and exercise discretion. AI Slop can easily derail an otherwise awesome project. End of rant...
 
 ## License
 
-[MIT](LICENSE) © 2026 Joseph DeFrancesco
+© 2026 Joseph DeFrancesco. Dual-licensed: use it under the [GNU AGPL-3.0](LICENSE) for open-source use, or under a commercial license. Shipping SrcWranglr (or a derivative) in a closed-source product, or running it as a hosted service without releasing your source, requires the commercial license. See [LICENSING.md](LICENSING.md) for details and how to ask about commercial terms.
