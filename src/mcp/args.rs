@@ -25,10 +25,23 @@ pub struct SymbolArgs {
 pub struct ReadSourceArgs {
     /// A project-relative file, as tools list them: `net/parse.c`.
     pub file: String,
-    /// First line to show, from 1.
+    /// First line to show (default 1, the top of the file).
+    // Models often guess `from`/`to` or `start`/`end`, or leave the start
+    // out; take those rather than fail the call.
+    #[serde(
+        default = "first_line",
+        alias = "from",
+        alias = "start",
+        alias = "line"
+    )]
     pub start_line: u32,
     /// Last line to show (default 80 lines on; at most 200 lines a call).
+    #[serde(alias = "to", alias = "end")]
     pub end_line: Option<u32>,
+}
+
+fn first_line() -> u32 {
+    1
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]

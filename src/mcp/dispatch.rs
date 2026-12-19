@@ -240,6 +240,36 @@ mod tests {
     }
 
     #[test]
+    fn read_source_takes_a_file_alone_from_its_first_line() {
+        let ws = workspace();
+        let shown = dispatch(&ws, "read_source", json!({"file": "main.c"}), 0).expect("read");
+        assert!(shown.starts_with("main.c:1-9 of 9 lines"), "{shown}");
+    }
+
+    #[test]
+    fn read_source_takes_the_line_names_models_guess() {
+        let ws = workspace();
+        for (first, last) in [("from", "to"), ("start", "end")] {
+            let args = json!({"file": "main.c", first: 4, last: 5});
+            let shown = dispatch(&ws, "read_source", args, 0).expect("read");
+            assert!(
+                shown.starts_with("main.c:4-5 of 9 lines"),
+                "{first}/{last}: {shown}"
+            );
+        }
+        let shown =
+            dispatch(&ws, "read_source", json!({"file": "main.c", "line": 8}), 0).expect("read");
+        assert!(shown.starts_with("main.c:8-9 of 9 lines"), "{shown}");
+    }
+
+    #[test]
+    fn read_source_does_not_require_a_start_line_in_its_schema() {
+        let schema = serde_json::to_value(schemars::schema_for!(ReadSourceArgs)).expect("schema");
+        let required = schema["required"].as_array().cloned().unwrap_or_default();
+        assert_eq!(required, vec![json!("file")], "{schema}");
+    }
+
+    #[test]
     fn arguments_read_as_one_line() {
         assert_eq!(asked(&json!({"name": "f", "depth": 2})), "depth=2 name=f");
         assert_eq!(asked(&json!({"file": "a\u{202E}b.c"})), "file=a‹U+202E›b.c");
