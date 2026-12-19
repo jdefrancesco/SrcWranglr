@@ -362,7 +362,11 @@ mod tests {
         let mut harness = window(app);
 
         harness.get_by_label(&name).click();
-        harness.run();
+        // The README is read on a background thread, and until it arrives the
+        // window's spinner asks for a new frame every frame, so `run()` would
+        // give up after its few steps whenever the read is slow (a busy
+        // machine). Step frame by frame until it is shown, then settle.
+        harness.step();
         let started = std::time::Instant::now();
         while harness.query_by_label("Read me first.").is_none() {
             assert!(
@@ -370,8 +374,9 @@ mod tests {
                 "the README was never shown"
             );
             std::thread::sleep(std::time::Duration::from_millis(5));
-            harness.run();
+            harness.step();
         }
+        harness.run();
 
         harness.get_by_label("Read me first.");
         harness.get_by_label("int x;");
