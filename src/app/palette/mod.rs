@@ -92,7 +92,7 @@ impl Palette {
         // Results must match the query before Enter can pick from them.
         self.refresh(project, notes);
         let confirmed = self.handle_keys(ctx);
-        let id = Id::unique("quick_open_palette");
+        let id = modal_id();
         let area = egui::Modal::default_area(id).anchor(Align2::CENTER_TOP, [0.0, TOP_OFFSET]);
         let response = egui::Modal::new(id)
             .area(area)
@@ -145,8 +145,13 @@ impl Palette {
         let screen_height = ui.ctx().content_rect().height();
         let max_height =
             (screen_height - TOP_OFFSET - SPACE_ABOVE_LIST).clamp(LIST_MIN_HEIGHT, LIST_MAX_HEIGHT);
+        // The full height whenever the rows overflow it. Left to fill the
+        // space the modal offers, the list stays the modal's height from
+        // the frame before, so it can't grow: `>` showed a dozen of the
+        // commands in a short box.
         egui::ScrollArea::vertical()
             .max_height(max_height)
+            .min_scrolled_height(max_height)
             .show(ui, |ui| self.result_rows(ui, project, notes))
             .inner
     }
@@ -185,6 +190,10 @@ impl Palette {
         self.results_for = Some(self.query.clone());
         self.highlighted = 0;
     }
+}
+
+fn modal_id() -> Id {
+    Id::unique("quick_open_palette")
 }
 
 fn row_text(entry: Entry, project: &Project, notes: &[(usize, String)]) -> RichText {
@@ -330,6 +339,36 @@ mod tests {
         let input = harness.get_by_role(egui::Role::TextInput).accesskit_node();
         let hint = input.placeholder().unwrap_or_default();
         assert!(hint.contains("! library calls"), "{hint}");
+    }
+
+    #[test]
+    fn the_command_list_fills_the_space_it_has() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1400.0, 900.0))
+            .build_ui_state(
+                |ui, state: &mut State| {
+                    let ctx = ui.ctx().clone();
+                    state.palette.show(&ctx, &state.project, &[]);
+                },
+                State {
+                    palette: Palette::default(),
+                    project: Project::demo().expect("demo"),
+                    picked: None,
+                },
+            );
+        harness
+            .state_mut()
+            .palette
+            .open_with(COMMAND_PREFIX.to_string());
+        harness.run();
+        let height = harness
+            .ctx
+            .memory(|m| m.area_rect(modal_id()))
+            .map(|rect| rect.height());
+        assert!(
+            height.is_some_and(|h| h > LIST_MAX_HEIGHT),
+            "{height:?}: Command::ALL overflows the list, so it should be full height"
+        );
     }
 
     #[test]
