@@ -5068,7 +5068,7 @@ dependencies = [
 
 [[package]]
 name = "srcwranglr"
-version = "1.10.1"
+version = "1.11.0"
 dependencies = [
  "eframe",
  "egui",
