@@ -86,9 +86,9 @@ impl SrcWranglrApp {
     /// installed. Never installs on its own.
     pub(super) fn offer_tool_install_on_open(&mut self) {
         let search = self.settings.search_path();
-        let missing: Vec<&str> = [Tool::Semgrep, Tool::Cppcheck, Tool::Flawfinder]
+        let missing: Vec<&str> = Tool::ALL
             .into_iter()
-            .filter(|t| search.find(t.name()).is_none())
+            .filter(|t| search.find(t.program()).is_none())
             .map(|t| t.name())
             .collect();
         if missing.is_empty() {

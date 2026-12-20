@@ -97,6 +97,12 @@ impl Findings {
         Self::from_findings(tools.chain(own_findings(graph, list)).collect())
     }
 
+    /// Only SrcWranglr's own findings: every analyzer's, import's and
+    /// agent's results dropped, for a fresh scan.
+    pub fn without_tool_results(&self) -> Self {
+        Self::from_findings(self.all.iter().filter(|f| is_own(f)).cloned().collect())
+    }
+
     /// These findings with `tool`'s replaced by `found`.
     pub fn with_tool_results(&self, tool: &str, found: Vec<Finding>) -> Self {
         let kept = self.all.iter().filter(|f| f.tool != tool).cloned();
@@ -296,6 +302,21 @@ mod tests {
             );
         let rules: Vec<&str> = findings.all().iter().map(|f| f.rule.as_str()).collect();
         assert_eq!(rules, ["system", "strcpy", "strncpy", "memcpy", "r2"]);
+    }
+
+    #[test]
+    fn clearing_drops_every_tools_results_and_keeps_srcwranglrs_own() {
+        let findings = Findings::from_findings(vec![
+            finding(risky::TOOL, "strcpy", Severity::High, "a.c", 3),
+            finding(silenced::TOOL, "nosemgrep", Severity::Low, "a.c", 5),
+            finding("semgrep", "r1", Severity::Low, "c.c", 1),
+            finding("CodeQL", "cpp/unbounded-write", Severity::High, "c.c", 2),
+            finding("CodeQL (imported)", "q", Severity::High, "c.c", 2),
+        ]);
+        let cleared = findings.without_tool_results();
+        let rules: Vec<&str> = cleared.all().iter().map(|f| f.rule.as_str()).collect();
+        assert_eq!(rules, ["strcpy", "nosemgrep"]);
+        assert_eq!(findings.all().len(), 5, "the original is unchanged");
     }
 
     #[test]

@@ -54,11 +54,12 @@ fn imported() -> Imported {
 fn each_tools_results_become_findings_in_the_project() {
     let imported = imported();
     let names: Vec<&str> = imported.tools.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(names, ["CodeQL", "Semgrep OSS"]);
+    // SrcWranglr runs CodeQL itself, so an imported report's is told apart.
+    assert_eq!(names, ["CodeQL (imported)", "Semgrep OSS"]);
     assert_eq!(imported.count(), 3);
     assert_eq!((imported.outside, imported.placeless), (2, 1));
     let overflow = &imported.tools[0].1[0];
-    assert_eq!(overflow.tool, "CodeQL");
+    assert_eq!(overflow.tool, "CodeQL (imported)");
     assert_eq!(overflow.rule, "cpp/overflow-buffer");
     assert_eq!(overflow.severity, Severity::High);
     assert_eq!(overflow.cwe, Some(120));
@@ -113,10 +114,18 @@ fn what_isnt_sarif_is_refused() {
 
 #[test]
 fn a_tool_may_not_take_srcwranglrs_own_names() {
-    for name in ["semgrep", "SrcWranglr", "git history", "Flawfinder"] {
+    for name in [
+        "semgrep",
+        "SrcWranglr",
+        "git history",
+        "Flawfinder",
+        "CodeQL",
+    ] {
         assert_eq!(tool_name(name), format!("{name} (imported)"));
     }
-    assert_eq!(tool_name("Code\u{202E}QL"), "CodeQL");
+    // Hidden characters are dropped, so they can't dodge a reserved name.
+    assert_eq!(tool_name("Code\u{202E}QL"), "CodeQL (imported)");
+    assert_eq!(tool_name("Semgrep\u{202E} OSS"), "Semgrep OSS");
 }
 
 #[test]

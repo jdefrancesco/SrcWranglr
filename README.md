@@ -37,7 +37,7 @@ SrcWranglr has already helped find real, exploitable vulnerabilities in well-kno
 
 SrcWranglr is built to run the whole **AI-Assisted Vulnerability Research (AAVR)** loop in one application — find a candidate, confirm it, and drive it toward a working proof-of-concept — rather than stitching together a pile of separate tools:
 
-- **Find.** Interactive graphs and cross references to get oriented, argument-aware checks of about 300 risky functions, a pointer-lifetime engine for use-after-free and double-free, a lockset checker for data races, lock misuse and signal-handler races, optional `Semgrep`/`cppcheck`/`flawfinder` and imported CodeQL/SARIF, git-history fix leads, and a prompt-injection tripwire.
+- **Find.** Interactive graphs and cross references to get oriented, argument-aware checks of about 300 risky functions, a pointer-lifetime engine for use-after-free and double-free, a lockset checker for data races, lock misuse and signal-handler races, optional `Semgrep`/`cppcheck`/`flawfinder`/`CodeQL` and imported SARIF, git-history fix leads, and a prompt-injection tripwire.
 - **Confirm.** A step-through **emulator** that runs a function over concrete inputs and flags a write past its buffer (CWE-787); an on-demand **agent review** of a function's memory operations; value traces that show whether input can reach a sink; and fuzz-target ranking by reach-ability and risk.
 - **Exploit.** Generate editable **libFuzzer** and **AFL++** harnesses with a dictionary of the constants the code compares and a Makefile, then — with the built-in **AAVR agent** — build and run them under sanitizers, reproduce the crash, and work toward a proof-of-concept, each command waiting for your approval unless you hand it full control.
 - **Record & hand off.** Notes, bookmarks, a journal, finding verdicts, a shareable audit bundle, a Markdown report, and a diagnostics log — so a whole engagement lives in one place.
@@ -62,7 +62,7 @@ cargo run --release --locked -- ~/code/myproject
 
 Indexing reads source directly; you do not need to build the project or provide a compilation database. It runs in the background, supports cancellation, and respects `.gitignore`. See [limitations](#limitations) for indexing and analysis boundaries.
 
-`Semgrep`, `cppcheck`, and `flawfinder` are **optional**. Install them separately to use their integrations; the graph, navigation, and built-in analysis work without them. See [external analyzers](#bring-in-external-analyzers) for what each adds, and **File → Settings…** for tool discovery and editor options.
+`Semgrep`, `cppcheck`, `flawfinder`, and `CodeQL` are **optional**. Install them separately to use their integrations; the graph, navigation, and built-in analysis work without them. See [external analyzers](#bring-in-external-analyzers) for what each adds, and **File → Settings…** for tool discovery and editor options.
 
 To use the agent, [set it up](#set-up-the-aavr-agent) next.
 
@@ -122,10 +122,10 @@ The **Trail** view keeps the selected symbol in the center, its callers on the l
 
 | Task | What SrcWranglr provides |
 |---|---|
-| Review risky calls | Argument-aware checks of about 300 C library, POSIX, Windows, Linux kernel, and weak-crypto functions, a custom dangerous-functions list, and findings from `Semgrep`, `cppcheck`, and `flawfinder`. Filter results and record verdicts. |
+| Review risky calls | Argument-aware checks of about 300 C library, POSIX, Windows, Linux kernel, and weak-crypto functions, a custom dangerous-functions list, and findings from `Semgrep`, `cppcheck`, `flawfinder`, and `CodeQL`. Filter results and record verdicts. |
 | Catch pointer-lifetime bugs | An intraprocedural walk tracks each pointer's lifetime and flags a dereference or second free of a freed pointer — use-after-free (CWE-416) and double-free (CWE-415). Branch-aware: certain on every path is high severity, only some paths is medium. Opening the finding shows the pointer's freed-then-used timeline in the function; right-click any function → **Pointer Lifetimes** to see that matrix on its own. Click any point in a timeline (`freed L12`, `reassigned L13`) to jump to that line in the source. |
 | Catch concurrency bugs | A lockset walk finds a global or `static` used by a thread and by code running alongside it, one of them writing, with no lock held at both places — data races (CWE-362). Threads come from `pthread_create`, `std::thread`, `CreateThread`, `kthread_run`, work items, timers and IRQ handlers. It also flags a lock still held on one return but not another, taken or released twice, or taken in both orders with another lock (deadlock); signal handlers that call unsafe functions or write shared data; and a path checked then opened by name (`access` → `fopen`). The project's own lock wrappers count as the lock they take. |
-| Import CodeQL results | Load SARIF reports from CodeQL or any other tool into Findings, with severity, CWE, and verdicts. SrcWranglr never builds your code or runs CodeQL itself. |
+| Import SARIF results | Load SARIF reports from any tool, such as a CodeQL database built with your build, into Findings, with severity, CWE, and verdicts. SrcWranglr never builds your code. |
 | Follow a value | Trace backward to its origin, forward to risky calls, or between a source variable and a call you choose. Each path links to its source lines. |
 | Find related code | Draft `Semgrep` rules from a line, a range of lines, or several places that share a pattern, with exceptions for checks and fixed code. Manage your own and the project's rules in the **Semgrep Rules** window, which also suggests rules for the project's wrappers of risky calls. Find functions and blocks with similar syntax, or filter functions by library-call behavior. |
 | Choose fuzz targets | Rank candidates using input reach-ability, risky calls, complexity, and signatures. Draft editable harnesses for `libFuzzer` and for AFL++'s persistent mode, with `TODO`s where manual work is needed, a dictionary of the constants the code compares, and a Makefile that builds them from the files the function needs. |
@@ -146,11 +146,12 @@ SrcWranglr runs these tools on the project and puts their results in **Findings*
 | [Semgrep](https://semgrep.dev) | **Analyze → Run semgrep** runs offline (no registry, no metrics) with three sets of rules: SrcWranglr's own (use after free, double free, unchecked `malloc`, `realloc` leaks, and others), yours in `~/.config/srcwranglr/semgrep/`, and the project's in `.srcwranglr/semgrep/` once you trust the project. Write, test, and edit rules in **Analyze → Semgrep Rules…**, or draft them from code with **Find More Like This…**. A rule is checked with semgrep before it is saved. |
 | [cppcheck](https://cppcheck.sourceforge.io) | **Analyze → Run cppcheck**. |
 | [flawfinder](https://dwheeler.com/flawfinder/) | **Analyze → Run flawfinder**. |
-| [CodeQL](https://codeql.github.com), or any tool that writes SARIF | Run CodeQL yourself (`codeql database create`, then `codeql database analyze --format=sarif-latest`), then **Analyze → Import SARIF Results…**. SrcWranglr never builds the project or runs CodeQL, because building runs the project's own build scripts. |
+| [CodeQL](https://codeql.github.com) | **Analyze → Run CodeQL** builds a database without compiling (`--build-mode=none`, so none of the project's build scripts run) and runs GitHub's `cpp-security-extended` queries. The database is built in a temporary folder and deleted afterwards. The first run downloads the query pack if it isn't installed. |
+| Any tool that writes SARIF | **Analyze → Import SARIF Results…**. For a CodeQL database built with your build, run CodeQL yourself where you trust the build, then import its report: it is listed as `CodeQL (imported)`. |
 
-The audited code can't silence these tools: SrcWranglr ignores its `// nosemgrep`, `cppcheck-suppress`, and `Flawfinder: ignore` comments, and lists each such comment as a finding of its own.
+The audited code can't silence these tools: SrcWranglr ignores its `// nosemgrep`, `cppcheck-suppress`, and `Flawfinder: ignore` comments, and lists each such comment as a finding of its own. None of them scans `.aavr/`, where the agent keeps its harnesses and crashes. **Run All Analyzers** runs all four; **Clear Findings** drops their results, imported reports, and the agent's, keeping SrcWranglr's own findings and your verdicts, so a rescan starts fresh.
 
-Install them with `brew install semgrep cppcheck flawfinder`, or `pipx install semgrep flawfinder` and your system's `cppcheck` package.
+Install them with `brew install semgrep cppcheck flawfinder` and `brew install --cask codeql`, or `pipx install semgrep flawfinder`, your system's `cppcheck` package, and the [CodeQL CLI](https://github.com/github/codeql-cli-binaries).
 
 ### Keep your investigation organized
 

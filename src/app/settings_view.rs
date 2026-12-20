@@ -21,7 +21,6 @@ const MODAL_CHROME: f32 = 160.0;
 const MIN_SECTIONS_HEIGHT: f32 = 240.0;
 const WIDTH: f32 = 520.0;
 const ERROR_COLOR: egui::Color32 = egui::Color32::from_rgb(0xE0, 0x6C, 0x6C);
-const TOOLS: [Tool; 3] = [Tool::Semgrep, Tool::Cppcheck, Tool::Flawfinder];
 /// Editors offered by name, with the command each is run as.
 const EDITORS: &[(&str, &str)] = &[
     ("VS Code", "code"),
@@ -312,7 +311,7 @@ impl SettingsView {
             .num_columns(2)
             .striped(true)
             .show(ui, |ui| {
-                for (tool, found) in TOOLS.iter().zip(tools) {
+                for (tool, found) in Tool::ALL.iter().zip(tools) {
                     ui.label(tool.name());
                     match found {
                         Some(path) => {
@@ -410,7 +409,7 @@ impl SettingsView {
         let search = SearchPath::from_process(&dirs);
         let found = Found {
             key,
-            tools: TOOLS.iter().map(|t| search.find(t.name())).collect(),
+            tools: Tool::ALL.iter().map(|t| search.find(t.program())).collect(),
             editor: program.map(|p| {
                 let path = search.find(&p);
                 (p, path)

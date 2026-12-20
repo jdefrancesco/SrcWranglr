@@ -189,14 +189,14 @@ mod tests {
             .findings
             .all()
             .iter()
-            .filter(|f| f.tool == "CodeQL")
+            .filter(|f| f.tool == "CodeQL (imported)")
             .collect();
         assert_eq!(imported.len(), 1);
         assert_eq!((imported[0].line, imported[0].symbol.is_some()), (2, true));
         let Status::Info(said) = &app.status else {
             panic!("not imported");
         };
-        assert!(said.contains("CodeQL: 1 finding(s)"), "{said}");
+        assert!(said.contains("CodeQL (imported): 1 finding(s)"), "{said}");
         assert!(
             said.contains("1 about files outside this project"),
             "{said}"

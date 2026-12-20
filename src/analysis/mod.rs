@@ -4,6 +4,7 @@
 
 pub mod behavior;
 pub mod capabilities;
+pub mod codeql;
 pub mod dangerous;
 pub mod emulate;
 pub mod flawfinder;
@@ -28,6 +29,11 @@ pub mod trace;
 pub mod wrappers;
 
 use crate::model::SymbolId;
+
+/// The folder in the project where AAVR runs and agents keep their work
+/// (harnesses, crashes, reports). It isn't the project's code, so the
+/// analyzers neither scan it nor report findings in it.
+pub const AAVR_DIR: &str = ".aavr";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Severity {

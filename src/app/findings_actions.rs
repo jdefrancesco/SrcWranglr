@@ -262,9 +262,10 @@ impl SrcWranglrApp {
         self.start_tool(tool, root.clone(), root, None, ctx);
     }
 
-    /// Runs every external analyzer (semgrep, cppcheck, flawfinder) on the
-    /// whole project at once; each streams into Findings as it finishes, and
-    /// any already running (or not installed) is handled by `start_tool`.
+    /// Runs every external analyzer (semgrep, cppcheck, flawfinder, CodeQL)
+    /// on the whole project at once; each streams into Findings as it
+    /// finishes, and any already running (or not installed) is handled by
+    /// `start_tool`.
     pub(super) fn run_all_analyzers(&mut self, ctx: &egui::Context) {
         let Some(root) = self.project.root.clone() else {
             self.status = Status::Info(
@@ -272,7 +273,7 @@ impl SrcWranglrApp {
             );
             return;
         };
-        for tool in [Tool::Semgrep, Tool::Cppcheck, Tool::Flawfinder] {
+        for tool in Tool::ALL {
             self.start_tool(tool, root.clone(), root.clone(), None, ctx);
         }
         let running: Vec<&str> = self.tool_jobs.iter().map(|job| job.tool().name()).collect();
@@ -282,6 +283,20 @@ impl SrcWranglrApp {
                 running.join(", ")
             ));
         }
+    }
+
+    /// Drops every analyzer's, import's and agent's findings for a fresh
+    /// scan; SrcWranglr's own findings and your verdicts stay. Runs still
+    /// going add theirs when they finish.
+    pub(super) fn clear_findings(&mut self) {
+        let before = self.findings.all().len();
+        self.findings = self.findings.without_tool_results();
+        self.refresh_verdicts();
+        let cleared = before - self.findings.all().len();
+        self.status = Status::Info(format!(
+            "Cleared {} from analyzers, imports and the agent; SrcWranglr's own findings and your verdicts stay. Run All Analyzers to scan again.",
+            crate::mcp::format::count(cleared, "finding")
+        ));
     }
 
     /// Asks for a subfolder, then runs `tool` on just that folder.
@@ -372,10 +387,14 @@ impl SrcWranglrApp {
         let project_rules = trust::is_trusted(&root)
             .then(|| rule_files::project_rules(&root))
             .flatten();
-        self.tool_jobs.push(ToolJob::spawn(
-            tool,
+        let on = tool_job::RunOn {
             root,
             target,
+            graph: std::sync::Arc::clone(&self.project.graph),
+        };
+        self.tool_jobs.push(ToolJob::spawn(
+            tool,
+            on,
             scope,
             search,
             project_rules,

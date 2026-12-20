@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::safe_fs::{is_real_dir, read_regular_file};
 
-pub const AAVR_DIR: &str = ".aavr";
+pub use crate::analysis::AAVR_DIR;
 /// AAVR's phases in order: the name its state uses, and a short label.
 pub const PHASES: [(&str, &str); 13] = [
     ("repository-recon", "Recon"),

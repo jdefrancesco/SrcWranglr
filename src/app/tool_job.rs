@@ -13,7 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::dangerous_lists::semgrep_rules_dir;
-use crate::analysis::tools::{prepare_semgrep_rules, Tool};
+use crate::analysis::sarif::MAX_SARIF_BYTES;
+use crate::analysis::tools::{prepare_semgrep_rules, Output, Scan, Step, Tool};
 use crate::analysis::Finding;
 use crate::model::{CodeGraph, SymbolId, SymbolKind};
 use crate::programs::SearchPath;
@@ -53,15 +54,16 @@ impl Drop for ToolJob {
     }
 }
 
-/// A new, empty folder of SrcWranglr's own in the temp folder.
-fn empty_folder() -> std::io::Result<PathBuf> {
+/// A new, empty folder of SrcWranglr's own in the temp folder, named for
+/// its `purpose`.
+fn empty_folder(purpose: &str) -> std::io::Result<PathBuf> {
     // Hard to guess, so another user of a shared temp folder can't take
     // the name first; create_dir fails if they did.
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos());
     let dir = std::env::temp_dir().join(format!(
-        "srcwranglr-check-{}-{}-{nanos}",
+        "srcwranglr-{purpose}-{}-{}-{nanos}",
         std::process::id(),
         CHECK_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
@@ -73,6 +75,47 @@ fn empty_folder() -> std::io::Result<PathBuf> {
     }
     builder.create(&dir)?;
     Ok(dir)
+}
+
+/// A run's own empty folder (CodeQL's database and report go there),
+/// removed with all it holds once the run is done.
+struct WorkFolder(PathBuf);
+
+impl WorkFolder {
+    fn new() -> std::io::Result<Self> {
+        empty_folder("run").map(Self)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for WorkFolder {
+    fn drop(&mut self) {
+        // Ours (made fresh, 0700), and its programs have exited by now.
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// What a tool runs on: the project, the folder of it to scan (the
+/// project itself, or a subfolder), and the project's index, which a
+/// report's paths are checked against.
+pub struct RunOn {
+    pub root: PathBuf,
+    pub target: PathBuf,
+    pub graph: Arc<CodeGraph>,
+}
+
+impl RunOn {
+    /// A run on `root` itself, with no index (semgrep alone needs none).
+    fn whole(root: PathBuf) -> Self {
+        Self {
+            target: root.clone(),
+            root,
+            graph: Arc::new(CodeGraph::default()),
+        }
+    }
 }
 
 /// Which semgrep rules a run uses.
@@ -89,15 +132,13 @@ pub enum SemgrepRules {
 static CHECK_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl ToolJob {
-    /// Runs `tool` on `target` (the whole project `root`, or a subfolder of
-    /// it); semgrep with your rules (and `project_rules`, a folder of the
-    /// project's own, when given). `scope` names the subfolder for the status
-    /// line, or is `None` for the whole project. Findings stay relative to
-    /// `root` either way.
+    /// Runs `tool` on `on`; semgrep with your rules (and `project_rules`, a
+    /// folder of the project's own, when given). `scope` names the
+    /// subfolder for the status line, or is `None` for the whole project.
+    /// Findings are relative to the project root either way.
     pub fn spawn(
         tool: Tool,
-        root: PathBuf,
-        target: PathBuf,
+        on: RunOn,
         scope: Option<String>,
         search: SearchPath,
         project_rules: Option<PathBuf>,
@@ -106,7 +147,7 @@ impl ToolJob {
         let rules = SemgrepRules::Yours {
             project: project_rules,
         };
-        Self::start(tool, root, target, scope, search, rules, ctx)
+        Self::start(tool, on, scope, search, rules, ctx)
     }
 
     /// Runs semgrep on `root` with only the rule in `rule_file`, which is
@@ -117,11 +158,9 @@ impl ToolJob {
         search: SearchPath,
         ctx: egui::Context,
     ) -> Self {
-        let target = root.clone();
         Self::start(
             Tool::Semgrep,
-            root,
-            target,
+            RunOn::whole(root),
             None,
             search,
             SemgrepRules::Only(rule_file),
@@ -137,16 +176,14 @@ impl ToolJob {
         search: SearchPath,
         ctx: egui::Context,
     ) -> Result<Self, String> {
-        let empty = empty_folder().map_err(|e| {
+        let empty = empty_folder("check").map_err(|e| {
             let _ = std::fs::remove_file(&rule_file);
             format!("Could not make a folder to check the rule in: {e}")
         })?;
         let rules = SemgrepRules::Only(rule_file);
-        let target = empty.clone();
         let mut job = Self::start(
             Tool::Semgrep,
-            empty.clone(),
-            target,
+            RunOn::whole(empty.clone()),
             None,
             search,
             rules,
@@ -158,8 +195,7 @@ impl ToolJob {
 
     fn start(
         tool: Tool,
-        root: PathBuf,
-        target: PathBuf,
+        on: RunOn,
         scope: Option<String>,
         search: SearchPath,
         rules: SemgrepRules,
@@ -170,12 +206,8 @@ impl ToolJob {
         let worker_detail = Arc::clone(&detail);
         std::thread::spawn(move || {
             let yours = || prepare_semgrep_rules(semgrep_rules_dir().as_deref());
-            let result = rules_for(tool, &rules, yours).and_then(|rules| {
-                let (program, args) = tool.command(&target, &rules);
-                let found = locate(tool, &program, &search)?;
-                let parse = |out: &str, err: &str| tool.parse(out, err, &root);
-                run(&found, &args, &search.joined(), &worker_detail, parse)
-            });
+            let result = rules_for(tool, &rules, yours)
+                .and_then(|rules| analyze(tool, &on, &rules, &search, &worker_detail));
             if let SemgrepRules::Only(file) = &rules {
                 // Ours to remove; one left behind is only a stray draft.
                 let _ = std::fs::remove_file(file);
@@ -258,6 +290,79 @@ fn rules_for(
     }
 }
 
+/// Runs `tool` on `on` in a work folder of its own (removed afterwards)
+/// and reads its findings.
+fn analyze(
+    tool: Tool,
+    on: &RunOn,
+    rules: &[String],
+    search: &SearchPath,
+    detail: &Detail,
+) -> Result<Vec<Finding>, String> {
+    let work = WorkFolder::new().map_err(|e| {
+        format!(
+            "Could not make a folder for {} to work in: {e}",
+            tool.name()
+        )
+    })?;
+    for (path, contents) in tool.files(work.path()) {
+        std::fs::write(&path, contents)
+            .map_err(|e| format!("Could not set up {}'s run: {e}", tool.name()))?;
+    }
+    let steps = tool.steps(&on.target, rules, work.path());
+    let read = |stdout: &str, stderr: &str| {
+        let report = read_report(tool, work.path())?;
+        let output = Output {
+            stdout,
+            stderr,
+            report: report.as_deref(),
+        };
+        let scan = Scan {
+            root: &on.root,
+            target: &on.target,
+            graph: &on.graph,
+        };
+        tool.findings(&output, &scan)
+    };
+    run_steps(tool, &steps, search, detail, read)
+}
+
+/// The report `tool` wrote in `work`, if it writes one.
+fn read_report(tool: Tool, work: &Path) -> Result<Option<String>, String> {
+    let Some(path) = tool.report_path(work) else {
+        return Ok(None);
+    };
+    match crate::safe_fs::read_regular_file(&path, MAX_SARIF_BYTES) {
+        Ok(Some(text)) => Ok(Some(text)),
+        Ok(None) => Err(format!("{} wrote no report.", tool.name())),
+        Err(e) => Err(format!("Could not read {}'s report: {e}", tool.name())),
+    }
+}
+
+/// Runs `steps` in turn, stopping at the first that fails, then reads the
+/// findings from what the last one printed with `read`.
+fn run_steps(
+    tool: Tool,
+    steps: &[Step],
+    search: &SearchPath,
+    detail: &Detail,
+    read: impl Fn(&str, &str) -> Result<Vec<Finding>, String>,
+) -> Result<Vec<Finding>, String> {
+    let Some(((program, args), before)) = steps.split_last() else {
+        return Err(format!("There is nothing to run for {}.", tool.name()));
+    };
+    let path_var = search.joined();
+    for (program, args) in before {
+        let found = locate(tool, program, search)?;
+        let ran = run_program(&found, args, &path_var, detail)?;
+        if !ran.status.success() {
+            return Err(ran.failure(&found));
+        }
+    }
+    let found = locate(tool, program, search)?;
+    run(&found, args, &path_var, detail, read)
+}
+
 /// Where `tool`'s `program` is, or how to get it found.
 fn locate(tool: Tool, program: &str, search: &SearchPath) -> Result<PathBuf, String> {
     search.find(program).ok_or_else(|| {
@@ -269,10 +374,8 @@ fn locate(tool: Tool, program: &str, search: &SearchPath) -> Result<PathBuf, Str
     })
 }
 
-/// Runs `program` with `path_var` as its `PATH`, streaming its stderr to
-/// `detail` as a live progress line while reading all of stdout; then parses
-/// the output. An unparseable report from a failing run is explained with the
-/// start of its error output.
+/// Runs `program` and parses its output. An unparseable report from a
+/// failing run is explained with the start of its error output.
 fn run(
     program: &Path,
     args: &[String],
@@ -280,6 +383,36 @@ fn run(
     detail: &Detail,
     parse: impl Fn(&str, &str) -> Result<Vec<Finding>, String>,
 ) -> Result<Vec<Finding>, String> {
+    let ran = run_program(program, args, path_var, detail)?;
+    parse(&ran.stdout, &ran.stderr).map_err(|error| match ran.status.success() {
+        true => error,
+        false => ran.failure(program),
+    })
+}
+
+/// What a program printed, and how it ended.
+struct Ran {
+    stdout: String,
+    stderr: String,
+    status: std::process::ExitStatus,
+}
+
+impl Ran {
+    /// Why `program` failed: how it ended, and the start of its errors.
+    fn failure(&self, program: &Path) -> String {
+        let head: String = self.stderr.trim().chars().take(MAX_ERROR_CHARS).collect();
+        format!("{} failed ({}): {head}", program.display(), self.status)
+    }
+}
+
+/// Runs `program` with `path_var` as its `PATH`, streaming its stderr to
+/// `detail` as a live progress line while reading all of stdout.
+fn run_program(
+    program: &Path,
+    args: &[String],
+    path_var: &OsStr,
+    detail: &Detail,
+) -> Result<Ran, String> {
     let shown = program.display();
     let mut child = Command::new(program)
         .args(args)
@@ -313,13 +446,10 @@ fn run(
     if let Ok(mut d) = detail.lock() {
         *d = None;
     }
-    let stdout = String::from_utf8_lossy(&stdout_bytes);
-    parse(&stdout, &stderr).map_err(|error| {
-        let head: String = stderr.trim().chars().take(MAX_ERROR_CHARS).collect();
-        match status.success() {
-            true => error,
-            false => format!("{shown} failed ({status}): {head}"),
-        }
+    Ok(Ran {
+        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+        stderr,
+        status,
     })
 }
 
@@ -468,11 +598,19 @@ mod tests {
         let project = tempfile::tempdir().expect("dir");
         let code = "void f(char *s) {\n  char b[8];\n  strcpy(b, s);\n}\n";
         std::fs::write(project.path().join("a.c"), code).expect("write");
+        // Not the agent's harnesses: flawfinder reads them, they're dropped.
+        let harnesses = project.path().join(".aavr/harnesses");
+        std::fs::create_dir_all(&harnesses).expect("mkdir");
+        std::fs::write(harnesses.join("h.c"), code).expect("write");
         let (_, args) = Tool::Flawfinder.command(project.path(), &[]);
         let root = project.path();
         let parse = |out: &str, err: &str| Tool::Flawfinder.parse(out, err, root);
         let detail: Detail = Arc::new(Mutex::new(None));
         let findings = run(&program, &args, &search.joined(), &detail, parse).expect("ran");
+        assert!(
+            findings.iter().all(|f| !f.file.starts_with(".aavr/")),
+            "{findings:?}"
+        );
         let strcpy = findings
             .iter()
             .find(|f| f.rule == "strcpy")
@@ -553,13 +691,73 @@ mod tests {
     }
 
     #[test]
+    fn a_failing_step_stops_the_run_and_says_why() {
+        let search = SearchPath::from_process(&[]);
+        let detail: Detail = Arc::new(Mutex::new(None));
+        let step = |program: &str| (program.to_string(), Vec::new());
+        let read = |_: &str, _: &str| Ok(Vec::new());
+        let error = run_steps(
+            Tool::Codeql,
+            &[step("false"), step("true")],
+            &search,
+            &detail,
+            read,
+        )
+        .expect_err("the first step failed");
+        assert!(error.contains("false failed"), "{error}");
+        let ran = run_steps(
+            Tool::Codeql,
+            &[step("true"), step("true")],
+            &search,
+            &detail,
+            read,
+        );
+        assert_eq!(ran, Ok(Vec::new()));
+    }
+
+    /// The whole CodeQL run: database, queries, report, findings. Skipped
+    /// where CodeQL isn't installed.
+    #[test]
+    #[ignore = "needs codeql installed; slow"]
+    fn codeql_finds_the_overflow_and_not_the_agents_harness() {
+        let search = SearchPath::from_process(&[]);
+        if search.find("codeql").is_none() {
+            return;
+        }
+        let project = tempfile::tempdir().expect("dir");
+        // Outside input (argv) reaching the copy, which CodeQL needs to see.
+        let code = "#include <string.h>\nint main(int argc, char **argv) {\n  char b[8];\n  strcpy(b, argv[1]);\n  return 0;\n}\n";
+        std::fs::write(project.path().join("a.c"), code).expect("write");
+        let harnesses = project.path().join(".aavr/harnesses");
+        std::fs::create_dir_all(&harnesses).expect("mkdir");
+        std::fs::write(harnesses.join("h.c"), code).expect("write");
+        let graph = crate::index::graph_of_files(&[("a.c", code), (".aavr/harnesses/h.c", code)]);
+        let on = RunOn {
+            root: project.path().to_path_buf(),
+            target: project.path().to_path_buf(),
+            graph: Arc::new(graph),
+        };
+        let detail: Detail = Arc::new(Mutex::new(None));
+        let found = analyze(Tool::Codeql, &on, &[], &search, &detail).expect("ran");
+        assert!(
+            found
+                .iter()
+                .any(|f| f.tool == "CodeQL" && f.file == "a.c" && f.line == 4),
+            "{found:?}"
+        );
+        assert!(
+            found.iter().all(|f| !f.file.starts_with(".aavr/")),
+            "{found:?}"
+        );
+    }
+
+    #[test]
     fn job_reports_a_missing_tool_through_poll() {
         // `poll` before the thread finishes is `None`; eventually it's done.
         let root = PathBuf::from("/nonexistent-srcwranglr-root");
         let job = ToolJob::spawn(
             Tool::Cppcheck,
-            root.clone(),
-            root,
+            RunOn::whole(root),
             None,
             SearchPath::new(&[], None, None),
             None,

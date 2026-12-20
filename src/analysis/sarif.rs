@@ -35,12 +35,13 @@ const MAX_TOOL_CHARS: usize = 60;
 const UNNAMED_TOOL: &str = "SARIF";
 /// The names SrcWranglr's own findings go under: an import may not take
 /// them, or it would replace (or pass for) what they found.
-const RESERVED_TOOLS: [&str; 7] = [
+const RESERVED_TOOLS: [&str; 8] = [
     super::risky::TOOL,
     super::risky::LIST_TOOL,
     super::silenced::TOOL,
     crate::history::findings::TOOL,
     super::flawfinder::TOOL,
+    super::codeql::TOOL,
     "semgrep",
     "cppcheck",
 ];

@@ -273,14 +273,16 @@ impl SrcWranglrApp {
             Command::SemgrepRules,
             Command::RunCppcheck,
             Command::RunFlawfinder,
+            Command::RunCodeql,
             Command::ImportSarif,
+            Command::ClearFindings,
         ]
         .into_iter()
         .find(|command| ui.button(command.label()).clicked());
         // Scope a run to one subfolder — handy on huge trees (the kernel).
         let on_folder = ui
             .menu_button("Run on a Folder…", |ui| {
-                [Tool::Semgrep, Tool::Cppcheck, Tool::Flawfinder]
+                Tool::ALL
                     .into_iter()
                     .find(|tool| ui.button(tool.name()).clicked())
                     .map(Command::RunOnFolder)

@@ -357,10 +357,10 @@ mod tests {
         let running: Vec<Tool> = app.tool_jobs.iter().map(|job| job.tool()).collect();
         assert_eq!(
             app.tool_jobs.len(),
-            3,
-            "Run All should start exactly the three external analyzers"
+            Tool::ALL.len(),
+            "Run All should start every external analyzer"
         );
-        for tool in [Tool::Semgrep, Tool::Cppcheck, Tool::Flawfinder] {
+        for tool in Tool::ALL {
             assert!(running.contains(&tool), "{} was not started", tool.name());
         }
     }

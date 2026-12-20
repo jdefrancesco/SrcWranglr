@@ -1,5 +1,5 @@
-//! Installing the external analyzers (semgrep, cppcheck, flawfinder) when
-//! they're missing. A no-sudo package manager that's actually on PATH is
+//! Installing the external analyzers (semgrep, cppcheck, flawfinder,
+//! CodeQL) when they're missing. A no-sudo package manager that's actually on PATH is
 //! picked — Homebrew first, then pipx or pip for the pip-installable tools —
 //! and run in the background. A tool with only a privileged or manual path
 //! (cppcheck without Homebrew) is shown as a command to run, never run with
@@ -51,18 +51,24 @@ impl Managers {
 }
 
 /// How to install `tool` with the managers available. Homebrew installs all
-/// three; otherwise the pip-installable tools use pipx (preferred) or pip,
-/// and anything left is a manual command to run.
+/// of them (CodeQL as a cask); otherwise the pip-installable tools use pipx
+/// (preferred) or pip, and anything left is a manual command to run.
 pub fn plan(tool: Tool, managers: &Managers) -> InstallPlan {
-    let name = tool.name().to_string();
+    let name = tool.program().to_string();
     if managers.brew {
+        let cask = (tool == Tool::Codeql).then(|| "--cask".to_string());
         return InstallPlan::Run {
             program: "brew".into(),
-            args: vec!["install".into(), name],
+            args: ["install".to_string()]
+                .into_iter()
+                .chain(cask)
+                .chain([name])
+                .collect(),
         };
     }
-    // cppcheck isn't on PyPI, so without Homebrew it's a manual (sudo) install.
-    if matches!(tool, Tool::Cppcheck) {
+    // cppcheck and CodeQL aren't on PyPI, so without Homebrew they're a
+    // manual install.
+    if matches!(tool, Tool::Cppcheck | Tool::Codeql) {
         return InstallPlan::Manual(tool.install_hint().into());
     }
     if managers.pipx {
@@ -210,6 +216,26 @@ mod tests {
                 }
             );
         }
+        assert_eq!(
+            plan(Tool::Codeql, &managers),
+            InstallPlan::Run {
+                program: "brew".into(),
+                args: vec!["install".into(), "--cask".into(), "codeql".into()],
+            }
+        );
+    }
+
+    #[test]
+    fn codeql_without_brew_is_a_manual_install() {
+        let managers = Managers {
+            pipx: true,
+            pip: Some("pip3"),
+            brew: false,
+        };
+        assert!(matches!(
+            plan(Tool::Codeql, &managers),
+            InstallPlan::Manual(_)
+        ));
     }
 
     #[test]

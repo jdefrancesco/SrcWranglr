@@ -42,8 +42,13 @@ pub enum Command {
     SemgrepRules,
     RunCppcheck,
     RunFlawfinder,
-    /// Run every external analyzer (semgrep, cppcheck, flawfinder) at once.
+    RunCodeql,
+    /// Run every external analyzer (semgrep, cppcheck, flawfinder, CodeQL)
+    /// at once.
     RunAllAnalyzers,
+    /// Drop every analyzer's, import's and agent's findings, keeping
+    /// SrcWranglr's own and your verdicts.
+    ClearFindings,
     /// Run an external analyzer on a chosen subfolder instead of the whole tree.
     RunOnFolder(Tool),
     ImportSarif,
@@ -76,7 +81,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Command; 57] = [
+    pub const ALL: [Command; 60] = [
         Command::OpenProject,
         Command::OpenDemo,
         Command::Reindex,
@@ -98,10 +103,13 @@ impl Command {
         Command::SemgrepRules,
         Command::RunCppcheck,
         Command::RunFlawfinder,
+        Command::RunCodeql,
         Command::RunAllAnalyzers,
+        Command::ClearFindings,
         Command::RunOnFolder(Tool::Semgrep),
         Command::RunOnFolder(Tool::Cppcheck),
         Command::RunOnFolder(Tool::Flawfinder),
+        Command::RunOnFolder(Tool::Codeql),
         Command::ImportSarif,
         Command::ReviewFindings,
         Command::Settings,
@@ -155,10 +163,13 @@ impl Command {
             Command::SemgrepRules => "Semgrep Rules…",
             Command::RunCppcheck => "Run cppcheck",
             Command::RunFlawfinder => "Run flawfinder",
+            Command::RunCodeql => "Run CodeQL",
             Command::RunAllAnalyzers => "Run All Analyzers",
+            Command::ClearFindings => "Clear Findings (analyzers, imports, agent)",
             Command::RunOnFolder(Tool::Semgrep) => "Run semgrep on a folder…",
             Command::RunOnFolder(Tool::Cppcheck) => "Run cppcheck on a folder…",
             Command::RunOnFolder(Tool::Flawfinder) => "Run flawfinder on a folder…",
+            Command::RunOnFolder(Tool::Codeql) => "Run CodeQL on a folder…",
             Command::ImportSarif => "Import SARIF Results (CodeQL, …)…",
             Command::ReviewFindings => "Review New Findings with the Agent",
             Command::Settings => "Settings…",
@@ -372,6 +383,20 @@ mod tests {
     #[test]
     fn no_match_gives_nothing() {
         assert!(symbols("zzzq").is_empty());
+    }
+
+    #[test]
+    fn codeql_and_clearing_findings_are_commands() {
+        for (query, command) in [
+            (">run codeql", Command::RunCodeql),
+            (">clear findings", Command::ClearFindings),
+        ] {
+            assert_eq!(
+                search(&candidates(NO_NOTES), query, 10).first(),
+                Some(&Entry::Command(command)),
+                "{query}"
+            );
+        }
     }
 
     #[test]

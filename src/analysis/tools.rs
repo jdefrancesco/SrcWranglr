@@ -1,18 +1,40 @@
-//! External analyzers (semgrep, cppcheck, flawfinder): the command that runs each on a
-//! project, and reading its report into findings. Commands run without a
-//! shell; the project path is passed as an argument.
+//! External analyzers (semgrep, cppcheck, flawfinder, CodeQL): the
+//! programs that run each on a project, and reading what they report into
+//! findings. Programs run without a shell; paths are passed as arguments.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use super::{Finding, Severity};
+use super::{codeql, Finding, Severity, AAVR_DIR};
+use crate::model::CodeGraph;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     Semgrep,
     Cppcheck,
     Flawfinder,
+    Codeql,
+}
+
+/// One program to run: its name and arguments.
+pub type Step = (String, Vec<String>);
+
+/// Where a run looked: the project, the folder scanned in it (the project
+/// itself, or a subfolder), and the project's index, which a report's
+/// paths are checked against.
+pub struct Scan<'a> {
+    pub root: &'a Path,
+    pub target: &'a Path,
+    pub graph: &'a CodeGraph,
+}
+
+/// What a run left: its last program's output, and the report it wrote to
+/// a file, if it writes one (CodeQL).
+pub struct Output<'a> {
+    pub stdout: &'a str,
+    pub stderr: &'a str,
+    pub report: Option<&'a str>,
 }
 
 /// semgrep rules to use instead of the default `p/c`.
@@ -38,11 +60,29 @@ const CPPCHECK_SELF_REPORTS: &[&str] = &[
 const CPPCHECK_TEMPLATE: &str = "{file}\\t{line}\\t{severity}\\t{id}\\t{cwe}\\t{message}";
 
 impl Tool {
+    /// Every analyzer, in the order menus and Settings list them.
+    pub const ALL: [Tool; 4] = [
+        Tool::Semgrep,
+        Tool::Cppcheck,
+        Tool::Flawfinder,
+        Tool::Codeql,
+    ];
+
+    /// The name its findings go under, and shown to you.
     pub fn name(self) -> &'static str {
         match self {
             Tool::Semgrep => "semgrep",
             Tool::Cppcheck => "cppcheck",
             Tool::Flawfinder => super::flawfinder::TOOL,
+            Tool::Codeql => codeql::TOOL,
+        }
+    }
+
+    /// The program that runs it, looked for on the search path.
+    pub fn program(self) -> &'static str {
+        match self {
+            Tool::Codeql => codeql::PROGRAM,
+            tool => tool.name(),
         }
     }
 
@@ -52,71 +92,153 @@ impl Tool {
             Tool::Semgrep => "brew install semgrep, or pipx install semgrep",
             Tool::Cppcheck => "brew install cppcheck, or apt install cppcheck",
             Tool::Flawfinder => "brew install flawfinder, or pipx install flawfinder",
+            Tool::Codeql => {
+                "brew install --cask codeql, or the CodeQL CLI from github.com/github/codeql-cli-binaries"
+            }
         }
     }
 
-    /// The program and arguments that run this tool on `target` (a folder or
-    /// file to scan); semgrep with each of `semgrep_rules` (files or folders
-    /// of rules). `target` may be the whole project root or a subfolder of
-    /// it. Nothing is fetched online.
-    pub fn command(self, target: &Path, semgrep_rules: &[String]) -> (String, Vec<String>) {
-        let target = target.to_string_lossy().into_owned();
+    /// The programs that run this tool on `target` (a folder or file to
+    /// scan, the project root or inside it), in order: one for most, two
+    /// for CodeQL. semgrep uses each of `semgrep_rules` (files or folders of
+    /// rules). `work` is an empty folder of the run's own, where CodeQL
+    /// keeps its database and report.
+    pub fn steps(self, target: &Path, semgrep_rules: &[String], work: &Path) -> Vec<Step> {
+        let target_arg = target.to_string_lossy().into_owned();
         let args = match self {
-            // No --quiet: its progress and scan messages go to stderr, which
-            // the run streams as a live progress detail (stdout stays JSON).
-            Tool::Semgrep => [
-                "scan".into(),
-                "--json".into(),
-                "--metrics=off".into(),
-                "--disable-version-check".into(),
-                // Scan everything: tests, ignored and large files included
-                // (untrusted code may hide in any of them).
-                "--no-git-ignore".into(),
-                "--x-ignore-semgrepignore-files".into(),
-                "--max-target-bytes=0".into(),
-                // The code may silence findings with `// nosemgrep`.
-                "--disable-nosem".into(),
-            ]
-            .into_iter()
-            .chain(
-                semgrep_rules
-                    .iter()
-                    .flat_map(|rules| ["--config".to_string(), rules.clone()]),
-            )
-            .chain([target])
-            .collect(),
-            // Without --inline-suppr: the code may silence findings with
-            // `// cppcheck-suppress`.
-            Tool::Cppcheck => vec![
-                "--enable=warning,portability".into(),
-                "--quiet".into(),
-                format!("--template={CPPCHECK_TEMPLATE}"),
-                target,
-            ],
-            // Symlinks aren't followed (flawfinder's default); dot folders
-            // are scanned, since untrusted code may hide in any of them; and
-            // `// Flawfinder: ignore` comments in the code are not obeyed.
-            Tool::Flawfinder => vec![
-                "--csv".into(),
-                "--quiet".into(),
-                "--columns".into(),
-                "--followdotdir".into(),
-                "--neverignore".into(),
-                target,
-            ],
+            Tool::Semgrep => semgrep_args(target_arg, semgrep_rules),
+            Tool::Cppcheck => cppcheck_args(target_arg),
+            Tool::Flawfinder => flawfinder_args(target_arg),
+            Tool::Codeql => return codeql::steps(target, work),
         };
-        (self.name().into(), args)
+        vec![(self.program().into(), args)]
     }
 
-    /// Findings from the tool's output (stdout for semgrep and flawfinder,
-    /// stderr for cppcheck), with paths made relative to `root`.
-    pub fn parse(self, stdout: &str, stderr: &str, root: &Path) -> Result<Vec<Finding>, String> {
+    /// The files (path, contents) the run needs in its folder `work` before
+    /// its steps start.
+    pub fn files(self, work: &Path) -> Vec<(PathBuf, String)> {
         match self {
-            Tool::Semgrep => parse_semgrep(stdout, root),
-            Tool::Cppcheck => Ok(parse_cppcheck(stderr, root)),
-            Tool::Flawfinder => super::flawfinder::parse(stdout, root),
+            Tool::Codeql => codeql::files(work),
+            Tool::Semgrep | Tool::Cppcheck | Tool::Flawfinder => Vec::new(),
         }
     }
+
+    /// Where the tool writes its report in the run's folder `work`, if it
+    /// writes one rather than printing it.
+    pub fn report_path(self, work: &Path) -> Option<PathBuf> {
+        (self == Tool::Codeql).then(|| codeql::report_path(work))
+    }
+
+    /// Findings from what the run left (stdout for semgrep and flawfinder,
+    /// stderr for cppcheck, the report for CodeQL), with paths made
+    /// relative to the project. None in the agent's work folder: flawfinder
+    /// scans it (it follows dot folders, and not every release can exclude
+    /// one), and an old cppcheck may too.
+    pub fn findings(self, output: &Output, scan: &Scan) -> Result<Vec<Finding>, String> {
+        let findings = match self {
+            Tool::Semgrep => parse_semgrep(output.stdout, scan.root)?,
+            Tool::Cppcheck => parse_cppcheck(output.stderr, scan.root),
+            Tool::Flawfinder => super::flawfinder::parse(output.stdout, scan.root)?,
+            Tool::Codeql => {
+                let report = output.report.ok_or("CodeQL wrote no report")?;
+                codeql::parse(report, scan)?
+            }
+        };
+        Ok(findings
+            .into_iter()
+            .filter(|finding| !in_aavr_dir(&finding.file))
+            .collect())
+    }
+
+    /// The one program that runs this tool on `target`, for tests.
+    #[cfg(test)]
+    pub fn command(self, target: &Path, semgrep_rules: &[String]) -> Step {
+        let steps = self.steps(target, semgrep_rules, Path::new("/srcwranglr-test-work"));
+        match <[Step; 1]>::try_from(steps) {
+            Ok([step]) => step,
+            Err(steps) => panic!("{} runs in {} steps", self.name(), steps.len()),
+        }
+    }
+
+    /// Findings from a one-program run's output, for tests.
+    #[cfg(test)]
+    pub fn parse(self, stdout: &str, stderr: &str, root: &Path) -> Result<Vec<Finding>, String> {
+        let output = Output {
+            stdout,
+            stderr,
+            report: None,
+        };
+        let graph = CodeGraph::default();
+        let scan = Scan {
+            root,
+            target: root,
+            graph: &graph,
+        };
+        self.findings(&output, &scan)
+    }
+}
+
+/// semgrep on `target` with each of `rules`. No --quiet: its progress and
+/// scan messages go to stderr, which the run streams as a live progress
+/// detail (stdout stays JSON). Nothing is fetched online.
+fn semgrep_args(target: String, rules: &[String]) -> Vec<String> {
+    [
+        "scan".into(),
+        "--json".into(),
+        "--metrics=off".into(),
+        "--disable-version-check".into(),
+        // Scan everything: tests, ignored and large files included
+        // (untrusted code may hide in any of them).
+        "--no-git-ignore".into(),
+        "--x-ignore-semgrepignore-files".into(),
+        "--max-target-bytes=0".into(),
+        // The code may silence findings with `// nosemgrep`.
+        "--disable-nosem".into(),
+        // The agent's harnesses and crashes aren't the project.
+        format!("--exclude={AAVR_DIR}"),
+    ]
+    .into_iter()
+    .chain(
+        rules
+            .iter()
+            .flat_map(|rules| ["--config".to_string(), rules.clone()]),
+    )
+    .chain([target])
+    .collect()
+}
+
+/// Without --inline-suppr: the code may silence findings with
+/// `// cppcheck-suppress`.
+fn cppcheck_args(target: String) -> Vec<String> {
+    vec![
+        "--enable=warning,portability".into(),
+        "--quiet".into(),
+        format!("--template={CPPCHECK_TEMPLATE}"),
+        // Matched against every part of each path.
+        "-i".into(),
+        AAVR_DIR.into(),
+        target,
+    ]
+}
+
+/// Symlinks aren't followed (flawfinder's default); dot folders are
+/// scanned, since untrusted code may hide in any of them; and
+/// `// Flawfinder: ignore` comments in the code are not obeyed.
+fn flawfinder_args(target: String) -> Vec<String> {
+    vec![
+        "--csv".into(),
+        "--quiet".into(),
+        "--columns".into(),
+        "--followdotdir".into(),
+        "--neverignore".into(),
+        target,
+    ]
+}
+
+/// Whether a project-relative `file` is in an AAVR work folder (at any
+/// depth, as semgrep and cppcheck exclude it).
+fn in_aavr_dir(file: &str) -> bool {
+    file.split('/').any(|part| part == AAVR_DIR)
 }
 
 #[derive(Deserialize)]
@@ -436,6 +558,10 @@ mod tests {
     fn bundled_rules_find_the_planted_bugs() {
         let dir = tempfile::tempdir().expect("tmp");
         std::fs::write(dir.path().join("bugs.c"), PLANTED_BUGS).expect("write");
+        // The same bugs in the agent's work folder must not be scanned.
+        let harnesses = dir.path().join(AAVR_DIR).join("harnesses");
+        std::fs::create_dir_all(&harnesses).expect("mkdir");
+        std::fs::write(harnesses.join("bugs.c"), PLANTED_BUGS).expect("write");
         let rules = dir.path().join("rules");
         write_bundled_rules(&rules).expect("rules");
         let (program, args) =
@@ -445,6 +571,7 @@ mod tests {
             .output()
             .expect("semgrep");
         let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(!stdout.contains(AAVR_DIR), "{stdout}");
         let found = parse_semgrep(&stdout, dir.path()).expect("parse");
         let mut hits: Vec<(String, u32)> = found
             .iter()
@@ -573,6 +700,60 @@ void term(const char *s) {
         assert_eq!(program, "flawfinder");
         assert_eq!(args.last().map(String::as_str), Some("/p q/r"));
         assert!(args.contains(&"--csv".to_string()));
+    }
+
+    #[test]
+    fn codeql_is_an_analyzer_found_by_its_own_program_name() {
+        assert!(Tool::ALL.contains(&Tool::Codeql));
+        assert_eq!(
+            (Tool::Codeql.name(), Tool::Codeql.program()),
+            ("CodeQL", "codeql")
+        );
+        assert_eq!(Tool::Semgrep.program(), "semgrep");
+        let work = Path::new("/w");
+        assert_eq!(Tool::Codeql.steps(Path::new("/p"), &[], work).len(), 2);
+        assert_eq!(
+            Tool::Codeql.report_path(work),
+            Some(PathBuf::from("/w/results.sarif"))
+        );
+        assert_eq!(Tool::Semgrep.report_path(work), None);
+    }
+
+    #[test]
+    fn the_agents_work_folder_is_not_scanned() {
+        let (_, args) = Tool::Semgrep.command(Path::new("/p"), &[]);
+        assert!(args.contains(&"--exclude=.aavr".to_string()), "{args:?}");
+        let (_, args) = Tool::Cppcheck.command(Path::new("/p"), &[]);
+        assert!(
+            args.windows(2).any(|pair| pair == ["-i", ".aavr"]),
+            "{args:?}"
+        );
+    }
+
+    #[test]
+    fn findings_in_the_agents_work_folder_are_dropped() {
+        let root = Path::new(ROOT);
+        let hit = |path: &str| {
+            format!(
+                r#"{{"check_id": "r", "path": "{path}",
+                "start": {{"line": 1, "col": 1}}, "end": {{"line": 1, "col": 3}},
+                "extra": {{"message": "m", "severity": "INFO"}}}}"#
+            )
+        };
+        let json = format!(
+            r#"{{"results": [{}, {}, {}]}}"#,
+            hit("/src/proj/.aavr/harnesses/h.c"),
+            hit("/src/proj/sub/.aavr/h.c"),
+            hit("/src/proj/a.c"),
+        );
+        let files =
+            |found: Vec<Finding>| -> Vec<String> { found.into_iter().map(|f| f.file).collect() };
+        let found = Tool::Semgrep.parse(&json, "", root).expect("parse");
+        assert_eq!(files(found), ["a.c"]);
+        let report = "/src/proj/.aavr/h.c\t1\terror\tarrayIndexOutOfBounds\t788\tm\n\
+                      /src/proj/a.c\t1\terror\tarrayIndexOutOfBounds\t788\tm\n";
+        let found = Tool::Cppcheck.parse("", report, root).expect("parse");
+        assert_eq!(files(found), ["a.c"]);
     }
 
     #[test]
