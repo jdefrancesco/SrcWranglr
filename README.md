@@ -24,6 +24,7 @@ SrcWranglr has already helped find real, exploitable vulnerabilities in well-kno
 | [PHP](https://github.com/php/php-src) | 3 confirmed bugs: a stack buffer overflow reachable from `XMLWriter::openUri`, and two out-of-bounds reads in the SOAP WSDL cache deserializer |
 | [UnrealIRCd](https://github.com/unrealircd/unrealircd) | A remotely-triggered integer-overflow abort (denial of service on hardened sanitizer builds) that any registered user can set off through channel mode `+H`, plus its server-to-server variants |
 | [VLC](https://github.com/videolan/vlc) | 7 issues in media demuxers and parsers reachable from crafted media or network input: 3 out-of-bounds reads and several 100%-CPU denial-of-service hangs |
+| [uftpd](https://github.com/troglobit/uftpd) | 6 confirmed issues in the FTP/TFTP daemon — among them a prefix-only root-containment check that lets siblings of the FTP root escape, a fail-open privilege drop, and a `PATH` argument that silently serves the tree as root — demonstrated together as two code-execution chains under documented preconditions |
 
 ## Highlights
 
